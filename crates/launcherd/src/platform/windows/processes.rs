@@ -16,7 +16,7 @@
 //! Launch-and-fullscreen agent.
 #![allow(unsafe_code)] // Win32 process and job calls; each block has a SAFETY comment.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::path::Path;
@@ -125,6 +125,11 @@ struct Tree {
     /// Browser executable name and profile folder, for the hand-over match.
     profile: Option<(String, String)>,
     killed: bool,
+    /// Seen with nothing left (no job process, main ended, no browser on the
+    /// profile): the browser was closed. Nothing can come back on that profile
+    /// unless Tenfoot starts the app again (a new tree), so it is not looked
+    /// for again: an idle home takes no process snapshots for closed apps.
+    ended: Cell<bool>,
 }
 
 impl Tree {
@@ -246,6 +251,8 @@ pub struct WinProcesses {
     trees: BTreeMap<String, Tree>,
     /// PID to "its command line names a profile folder we look for", per PID.
     profile_cache: RefCell<BTreeMap<u32, Option<String>>>,
+    /// Process snapshots taken, for the test that an idle home takes none.
+    snapshots: Cell<u32>,
 }
 
 impl Default for WinProcesses {
@@ -259,7 +266,7 @@ impl WinProcesses {
         // SAFETY: COM for this thread (shortcuts and Store activation need it);
         // a second call on the same thread is harmless.
         unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
-        WinProcesses { trees: BTreeMap::new(), profile_cache: RefCell::new(BTreeMap::new()) }
+        WinProcesses { trees: BTreeMap::new(), profile_cache: RefCell::new(BTreeMap::new()), snapshots: Cell::new(0) }
     }
 
     fn new_job() -> Result<HANDLE, String> {
@@ -373,21 +380,56 @@ impl WinProcesses {
         }
     }
 
+    /// Every process, counted (one snapshot; shared by every tree in one look).
+    fn snapshot(&self) -> Vec<(u32, String)> {
+        self.snapshots.set(self.snapshots.get() + 1);
+        all_processes()
+    }
+
     /// Browser processes outside the job that were started with this profile.
-    fn profile_pids(&self, exe: &str, marker: &str, in_job: &BTreeSet<u32>) -> BTreeSet<u32> {
-        let processes = all_processes();
+    fn profile_pids(
+        &self,
+        processes: &[(u32, String)],
+        exe: &str,
+        marker: &str,
+        in_job: &BTreeSet<u32>,
+    ) -> BTreeSet<u32> {
         let mut cache = self.profile_cache.borrow_mut();
         let present: BTreeSet<u32> = processes.iter().map(|(p, _)| *p).collect();
         cache.retain(|pid, _| present.contains(pid));
         processes
-            .into_iter()
+            .iter()
             .filter(|(pid, name)| name == exe && !in_job.contains(pid))
             .filter(|(pid, _)| {
                 let line = cache.entry(*pid).or_insert_with(|| command_line_of(*pid).map(|l| l.to_lowercase()));
                 line.as_deref().is_some_and(|l| l.contains(marker))
             })
-            .map(|(pid, _)| pid)
+            .map(|(pid, _)| *pid)
             .collect()
+    }
+
+    /// The tree's processes. A snapshot is taken (into `snapshot`, so one look
+    /// over every tree shares it) only for a browser profile that is still
+    /// looked for; a tree seen empty is marked ended.
+    fn tree_pids(&self, tree: &Tree, snapshot: &mut Option<Vec<(u32, String)>>) -> BTreeSet<u32> {
+        let mut pids = job_pids(tree.job);
+        let main_alive = alive(tree.main);
+        if main_alive {
+            // SAFETY: a live process handle owned by the tree.
+            pids.insert(unsafe { GetProcessId(tree.main) });
+        }
+        if !tree.killed
+            && !tree.ended.get()
+            && let Some((exe, marker)) = &tree.profile
+        {
+            let processes = snapshot.get_or_insert_with(|| self.snapshot());
+            let extra = self.profile_pids(processes, exe, marker, &pids);
+            if extra.is_empty() && pids.is_empty() && !main_alive {
+                tree.ended.set(true);
+            }
+            pids.extend(extra);
+        }
+        pids
     }
 }
 
@@ -418,24 +460,13 @@ impl AppProcesses for WinProcesses {
         let profile = profile_marker(args).map(|m| (exe, m));
         // SAFETY: GetProcessId accepts a null or live process handle.
         let pid = if main.is_null() { 0 } else { unsafe { GetProcessId(main) } };
-        self.trees.insert(app.to_string(), Tree { job, main, profile, killed: false });
+        self.trees.insert(app.to_string(), Tree { job, main, profile, killed: false, ended: Cell::new(false) });
         Ok(pid)
     }
 
     fn pids(&self, app: &str) -> BTreeSet<u32> {
         let Some(tree) = self.trees.get(app) else { return BTreeSet::new() };
-        let mut pids = job_pids(tree.job);
-        if alive(tree.main) {
-            // SAFETY: a live process handle owned by the tree.
-            pids.insert(unsafe { GetProcessId(tree.main) });
-        }
-        if !tree.killed
-            && let Some((exe, marker)) = &tree.profile
-        {
-            let extra = self.profile_pids(exe, marker, &pids);
-            pids.extend(extra);
-        }
-        pids
+        self.tree_pids(tree, &mut None)
     }
 
     fn exit_code(&self, app: &str) -> Option<i32> {
@@ -446,7 +477,7 @@ impl AppProcesses for WinProcesses {
         let outside: BTreeSet<u32> = {
             let Some(tree) = self.trees.get(app) else { return };
             match &tree.profile {
-                Some((exe, marker)) => self.profile_pids(exe, marker, &job_pids(tree.job)),
+                Some((exe, marker)) => self.profile_pids(&self.snapshot(), exe, marker, &job_pids(tree.job)),
                 None => BTreeSet::new(),
             }
         };
@@ -472,7 +503,13 @@ impl AppProcesses for WinProcesses {
     }
 
     fn running(&self) -> Vec<String> {
-        self.trees.keys().filter(|app| !self.pids(app).is_empty()).cloned().collect()
+        // One snapshot at most for every tree, and none once the trees ended.
+        let mut snapshot = None;
+        self.trees
+            .iter()
+            .filter(|(_, tree)| !self.tree_pids(tree, &mut snapshot).is_empty())
+            .map(|(a, _)| a.clone())
+            .collect()
     }
 }
 
@@ -487,6 +524,31 @@ impl Drop for WinProcesses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 12 December (second), #1: the daemon asks which apps run every
+    /// tick. Browser apps whose window was closed must not cost a process
+    /// snapshot each time: one look shares one snapshot, and a tree seen with
+    /// nothing left is not looked for again.
+    #[test]
+    fn closed_browser_apps_cost_no_snapshots_at_home() {
+        let mut p = WinProcesses::new();
+        for app in ["a", "b"] {
+            let profile = Some(("tenfoot-no-such-browser.exe".to_string(), "tenfoot-test-profile".to_string()));
+            let tree = Tree {
+                job: std::ptr::null_mut(),
+                main: std::ptr::null_mut(),
+                profile,
+                killed: false,
+                ended: Cell::new(false),
+            };
+            p.trees.insert(app.into(), tree);
+        }
+        assert!(p.running().is_empty());
+        assert_eq!(p.snapshots.get(), 1, "two browser trees share one snapshot");
+        assert!(p.running().is_empty());
+        assert!(p.pids("a").is_empty());
+        assert_eq!(p.snapshots.get(), 1, "ended trees are not looked for again");
+    }
 
     #[test]
     fn quoting_follows_the_c_runtime_rules() {

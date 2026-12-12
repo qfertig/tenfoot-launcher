@@ -272,6 +272,53 @@ fn the_running_apps_are_said_whenever_they_change() {
     assert_eq!(running(&m), vec![Vec::<String>::new()], "said once when it ends: {m:?}");
 }
 
+/// Second review 12 December, #1: asking which apps run may cost a process
+/// snapshot, so a tick asks once, also on a tick where the list changed.
+#[test]
+fn a_tick_asks_once_which_apps_run() {
+    let mut r = Rig::new("runningonce", &[program("game", FullscreenMode::Auto)], &[]);
+    r.wait(1_000);
+    r.ctl(CtlRequest::Launch { app_id: "game".into() });
+    let before = r.d.desktop().running_looks.get();
+    r.wait(500);
+    assert!(running_of(&r.drain()).iter().any(|ids| ids == &vec!["game".to_string()]), "the change is said");
+    assert_eq!(r.d.desktop().running_looks.get() - before, 1, "one look on the tick that said the change");
+    let before = r.d.desktop().running_looks.get();
+    r.wait(2_000);
+    assert_eq!(r.d.desktop().running_looks.get() - before, 4, "one look per quiet tick");
+}
+
+/// Second review 12 December, #4: an app that hands over to a process outside
+/// its tree (Spotify from the Store) stays "running" while its window is open,
+/// so its "Still open" never flickers off a second after it starts.
+#[test]
+fn an_app_that_hands_over_outside_its_tree_stays_running() {
+    let store = AppEntry {
+        launch: Launch::StoreApp { app_user_model_id: "Contoso.Music_abc!App".into() },
+        ..program("music", FullscreenMode::Auto)
+    };
+    let mut r = Rig::new("store-running", &[store], &[]);
+    r.ctl(CtlRequest::Launch { app_id: "music".into() });
+    r.wait(500);
+    r.d.desktop_mut().end_tree("music", 0);
+    r.wait(1_000);
+    r.d.desktop_mut().open_sized(72, 7_200, "music.exe", 1200, 800);
+    r.wait(2_000);
+    assert_eq!(*r.d.state(), State::App { apps: vec!["music".into()] });
+    let said = running_of(&r.drain());
+    assert!(!said.is_empty(), "said at least once");
+    assert!(said.iter().all(|ids| ids == &vec!["music".to_string()]), "never said as ended: {said:?}");
+}
+
+fn running_of(m: &[DaemonMessage]) -> Vec<Vec<String>> {
+    m.iter()
+        .filter_map(|x| match x {
+            DaemonMessage::Running { app_ids, .. } => Some(app_ids.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Review 12 December, #7: a UI that starts again after the music stopped is
 /// told that nothing plays, so an old song card never stays.
 #[test]

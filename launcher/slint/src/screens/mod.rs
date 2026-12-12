@@ -146,6 +146,10 @@ pub struct Shared {
     pub screen_mode: Option<launcher_core::config::ScreenMode>,
     /// The daemon's last `nowPlaying` (`None`: nothing plays).
     pub now_playing: Option<launcher_core::protocol::NowPlaying>,
+    /// The daemon's last `running` list: the apps "Still open" is shown on.
+    /// Kept here, not only on the tiles, so a tile that comes back with a
+    /// reload of the rows gets its flag again.
+    pub running: std::collections::BTreeSet<String>,
 }
 
 /// The code in offline mode (`--sample`, tests, screenshots), as the React

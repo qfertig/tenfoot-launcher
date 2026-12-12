@@ -386,14 +386,6 @@ impl App {
     fn read_rows(&mut self, fresh_recent: bool) {
         let was_on = self.shared.recent_on;
         let before = if fresh_recent { Vec::new() } else { self.shared.rows.clone() };
-        let running: std::collections::HashSet<String> = self
-            .shared
-            .rows
-            .iter()
-            .flat_map(|r| r.tiles.iter())
-            .filter(|t| t.running)
-            .map(|t| t.id.to_string())
-            .collect();
         let keep = |shared: &mut screens::Shared, on: bool, recent: Vec<String>| {
             shared.recent_on = on;
             if fresh_recent || !was_on || !on {
@@ -419,10 +411,10 @@ impl App {
             self.shared.rows = data::build_rows(&[], &[], std::path::Path::new("."));
         }
         // "Still open" stays: the daemon says what runs only when that
-        // changes, not with every reload of the files (review of 12 December, #2).
-        for tile in self.shared.rows.iter_mut().flat_map(|r| r.tiles.iter_mut()) {
-            tile.running = running.contains(&tile.id);
-        }
+        // changes, not with every reload of the files (review of 12 December, #2),
+        // so the flags come from its last list, also for a tile that was
+        // not there before (second review, #3).
+        self.mark_running();
         // Most used first, like Recently used: the order holds until home starts again.
         data::keep_most_used_order(&before, &mut self.shared.rows);
         data::show_rows(&self.ui, &self.shared.home_rows());
@@ -1114,12 +1106,35 @@ impl App {
     pub fn link_lost(&mut self) {
         self.unanswered_launch_lost();
         self.for_all_screens(|s, ctx| s.link_lost(ctx));
+        let mut rebuild = false;
         if self.now_playing_said.is_some() || self.shared.now_playing.is_some() {
             self.now_playing_said = None;
             self.shared.now_playing = None;
             self.show_now_playing();
+            rebuild = true;
+        }
+        // Nothing is known to run without the daemon (second review of
+        // 12 December, #3): a daemon that never comes back leaves no badge.
+        self.shared.running.clear();
+        if self.mark_running() {
+            data::show_rows(&self.ui, &self.shared.home_rows());
+            rebuild = true;
+        }
+        if rebuild {
             self.rebuild_screens();
         }
+    }
+
+    /// Sets each tile's "Still open" from the daemon's last `running` list;
+    /// true when a flag changed.
+    fn mark_running(&mut self) -> bool {
+        let mut changed = false;
+        for tile in self.shared.rows.iter_mut().flat_map(|r| r.tiles.iter_mut()) {
+            let running = self.shared.running.contains(tile.id.as_str());
+            changed |= tile.running != running;
+            tile.running = running;
+        }
+        changed
     }
 
     fn unanswered_launch_lost(&mut self) {
