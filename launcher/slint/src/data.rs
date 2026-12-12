@@ -593,6 +593,29 @@ pub fn weather_note(town: Option<bool>, online: Option<bool>) -> &'static str {
     }
 }
 
+fn day_date(d: &launcher_core::weather::UiDay) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok()
+}
+
+/// The forecast from `today` on: a forecast kept while the TV was offline
+/// still holds past days, which must not show as today or later.
+pub fn current_days(
+    days: &[launcher_core::weather::UiDay],
+    today: chrono::NaiveDate,
+) -> &[launcher_core::weather::UiDay] {
+    let start = days.iter().position(|d| day_date(d).is_none_or(|date| date >= today)).unwrap_or(days.len());
+    &days[start..]
+}
+
+/// "Partly cloudy. High 38°, low 27°", with today's high and low only; just
+/// the conditions when the forecast has no day for today.
+pub fn forecast_summary(w: &UiWeather, today: chrono::NaiveDate) -> String {
+    match w.days.iter().find(|d| day_date(d) == Some(today)) {
+        Some(d) => format!("{}. High {}°, low {}°", w.now.description, d.high, d.low),
+        None => w.now.description.clone(),
+    }
+}
+
 /// Writes the weather card's data; the icons are drawn in `ink` (the skin's
 /// text colour and the shell's sun and rain colours).
 pub fn show_weather(ui: &AppWindow, weather: Option<&UiWeather>, ink: &WeatherInk) {
@@ -603,8 +626,7 @@ pub fn show_weather(ui: &AppWindow, weather: Option<&UiWeather>, ink: &WeatherIn
         return;
     };
     let today = Local::now().date_naive();
-    let days: Vec<DayData> = w
-        .days
+    let days: Vec<DayData> = current_days(&w.days, today)
         .iter()
         .map(|d| {
             let date = chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok();
@@ -622,10 +644,7 @@ pub fn show_weather(ui: &AppWindow, weather: Option<&UiWeather>, ink: &WeatherIn
             }
         })
         .collect();
-    let summary = match w.days.first() {
-        Some(d) => format!("{}. High {}°, low {}°", w.now.description, d.high, d.low),
-        None => w.now.description.clone(),
-    };
+    let summary = forecast_summary(w, today);
     home.set_now_icon(icons::image(&icons::weather(w.now.kind, ink)));
     home.set_temperature(format!("{}°{}", w.now.temperature, w.unit).into());
     home.set_summary(summary.into());
@@ -987,6 +1006,36 @@ mod tests {
         assert_eq!(rows[0].tiles.len(), 4);
         assert_eq!(rows[1].tiles[3].action, TileAction::Screen("themes".into()));
         assert_eq!(sample_weather().days.len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod forecast_day_tests {
+    use super::*;
+
+    /// A forecast kept from yesterday (the TV was offline): yesterday is not
+    /// shown as a day, and the summary's high and low are today's, never
+    /// yesterday's.
+    #[test]
+    fn a_forecast_from_yesterday_starts_today() {
+        let mut w = sample_weather();
+        let today = Local::now().date_naive();
+        let yesterday = (today - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+        w.days.insert(0, launcher_core::weather::UiDay { date: yesterday, kind: WeatherKind::Rain, high: 99, low: 88 });
+        let days = current_days(&w.days, today);
+        assert_eq!(days.len(), 5, "yesterday is dropped");
+        assert_eq!(days[0].high, 38);
+        assert_eq!(forecast_summary(&w, today), "Partly cloudy. High 38°, low 27°");
+    }
+
+    /// Every kept day is in the past: no days, and the summary says only the
+    /// current conditions instead of an old high and low.
+    #[test]
+    fn a_forecast_with_only_past_days_shows_no_high_or_low() {
+        let w = sample_weather();
+        let later = Local::now().date_naive() + chrono::Duration::days(10);
+        assert!(current_days(&w.days, later).is_empty());
+        assert_eq!(forecast_summary(&w, later), "Partly cloudy");
     }
 }
 

@@ -18,7 +18,7 @@ pub const WARNING: i32 = 2;
 
 pub fn about(id: ComponentId) -> (&'static str, &'static str) {
     match id {
-        ComponentId::Webview2 => ("WebView2", "Draws the Tenfoot screen. Tenfoot needs it."),
+        ComponentId::Webview2 => ("WebView2", "Not used by Tenfoot."),
         ComponentId::Browser => {
             ("A web browser", "Opens YouTube, The Roku Channel and other sites. Edge, Brave or Chrome.")
         }
@@ -156,7 +156,10 @@ impl Components {
     /// The answer to `systemCheck`. True the first time a list arrives.
     pub fn checked(&mut self, list: Result<Vec<ComponentStatus>, String>, failed: &str) -> bool {
         match list {
-            Ok(list) => {
+            Ok(mut list) => {
+                // Tenfoot's screen is drawn without WebView2 (only the old
+                // web build used it), so it is never shown or offered.
+                list.retain(|c| c.id != ComponentId::Webview2);
                 let first = self.items.is_none();
                 self.items = Some(list);
                 first
@@ -324,6 +327,23 @@ mod tests {
         let texts: Vec<String> =
             c.rows(|_| false, false).iter().flat_map(|r| r.actions.iter().map(|a| a.text.to_string())).collect();
         assert!(texts.is_empty(), "no buttons while an install runs: {texts:?}");
+    }
+
+    /// Tenfoot's screen is drawn without WebView2, so a missing WebView2 is
+    /// neither shown nor added (a Tiny10 PC need not install it).
+    #[test]
+    fn webview2_is_never_shown_or_added() {
+        let mut c = Components::default();
+        let list = vec![
+            status(ComponentId::Webview2, false, vec![InstallChoice::Webview2]),
+            status(ComponentId::Mpv, false, vec![InstallChoice::Mpv]),
+        ];
+        c.checked(Ok(list), "failed");
+        let rows = c.rows(|_| false, true);
+        assert_eq!(rows.len(), 1, "only mpv is listed");
+        assert_ne!(rows[0].name.as_str(), "WebView2");
+        assert_eq!(c.install_all(|_| false), Some(SetupRequest::Install { installer: InstallChoice::Mpv }));
+        assert!(c.queue.is_empty(), "WebView2 is not queued");
     }
 
     /// Settings has no Skip; Setup does.

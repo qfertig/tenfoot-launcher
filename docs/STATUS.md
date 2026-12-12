@@ -4,6 +4,15 @@
 
 Not merged into `main` until the gate passes (Wyse test, Slint licence answer, screen readers).
 
+- **Review of the untouched areas, UI part (12 December 2026).**
+  - Setup and This computer no longer list or offer WebView2: the Slint screen does not use it, so a
+    Tiny10 PC need not install it (`webview2_is_never_shown_or_added`). The daemon's shell-mode check
+    is a separate fix.
+  - A forecast kept while the TV was offline starts at today: past days are not shown, and the summary's
+    high and low are today's only (`forecast_day_tests`).
+  - One weather refresh at a time: start-up asks from several places, and two refreshes raced on
+    weather.json's temporary file (`a_second_refresh_waits_for_the_first`).
+
 - **Second review of the fixes (12 December 2026).**
   - **Running apps:**
     - The daemon works out the running apps once per tick.
