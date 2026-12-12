@@ -858,6 +858,18 @@ mod tests {
         assert_eq!(ids(&new[0]), ["b", "a"]);
     }
 
+    /// Several new tiles all go after the known ones, in the order they came,
+    /// wherever the new counts put them.
+    #[test]
+    fn new_tiles_in_a_most_used_row_go_after_the_known_ones() {
+        let row =
+            |tiles: Vec<Tile>, most_used: bool| Row { id: "watch".into(), title: "Watch".into(), tiles, most_used };
+        let old = [row(vec![app("a"), app("b"), app("c")], true)];
+        let mut new = [row(vec![app("x"), app("a"), app("y"), app("b"), app("c")], true)];
+        keep_most_used_order(&old, &mut new);
+        assert_eq!(ids(&new[0]), ["a", "b", "c", "x", "y"]);
+    }
+
     #[test]
     fn a_position_without_a_time_counts_from_when_it_came() {
         let song = NowPlaying {
@@ -1003,6 +1015,44 @@ mod tile_label_tests {
                 }
             }
         }
+    }
+
+    /// A face that needs darkening is darkened only as far as it must be:
+    /// one 5 % step less and the light label would not read. Its colour
+    /// stays its own rather than going to black.
+    #[test]
+    fn a_darkened_face_is_only_as_dark_as_it_must_be() {
+        let s = states();
+        let darken = |face: Color, step: u8| {
+            let k = 1.0 - f32::from(step) * 0.05;
+            let ch = |v: u8| (f32::from(v) * k).round() as u8;
+            Color::from_rgb_u8(ch(face.red()), ch(face.green()), ch(face.blue()))
+        };
+        let mut darkened = 0;
+        for r in (0..=255u16).step_by(17) {
+            for g in (0..=255u16).step_by(17) {
+                for b in (0..=255u16).step_by(17) {
+                    let face = Color::from_rgb_u8(r as u8, g as u8, b as u8);
+                    let (shown, label) = tile_label(face, LIGHT, DARK, &s);
+                    if shown == face {
+                        continue;
+                    }
+                    darkened += 1;
+                    assert_eq!(label, LIGHT, "{face:?}: a darkened face takes the light label");
+                    let step = (1..=20).find(|&n| darken(face, n) == shown);
+                    let step = step.unwrap_or_else(|| panic!("{face:?} -> {shown:?} is not a 5 % step darker"));
+                    assert!(step < 20, "{face:?} went to black");
+                    if step > 1 {
+                        let lighter = darken(face, step - 1);
+                        assert!(
+                            worst_contrast(lighter, LIGHT, &s) < TILE_LABEL_CONTRAST,
+                            "{face:?}: darker than needed"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(darkened > 0, "the grid has mid tones that need darkening");
     }
 
     #[test]

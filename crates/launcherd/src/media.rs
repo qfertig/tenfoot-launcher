@@ -558,6 +558,49 @@ mod tests {
         assert_eq!(seek.position_ms, Some(150_000), "a seek ahead: sent");
     }
 
+    /// A song after another whose player still gives the old timeline keeps
+    /// the player's own time: only a pause or a play of the same song moves
+    /// the anchor.
+    #[test]
+    fn a_new_song_does_not_take_the_old_songs_anchor() {
+        let (fake, mut w, _dir) = rig("new-song-anchor");
+        let t = 1_796_000_000_000;
+        clock(&mut w, t);
+        let mut a = song("A", PlaybackState::Paused);
+        a.timeline = at(60_000, 200_000, Some(t));
+        fake.set(Some(a.clone()), None);
+        assert!(session(w.handle(MediaCommand::Show(true))).flatten().is_some());
+        clock(&mut w, t + 10_000);
+        let b = MediaSnapshot { timeline: a.timeline, ..song("B", PlaybackState::Playing) };
+        fake.change(Some(b), None);
+        let shown = session(w.handle(MediaCommand::Changed)).flatten().unwrap();
+        assert_eq!((shown.title.as_deref(), shown.position_ms, shown.position_at), (Some("B"), Some(60_000), Some(t)));
+    }
+
+    /// The sessions failing to read is said once, not at every look.
+    #[test]
+    fn a_failing_read_is_logged_once() {
+        let (fake, mut w, _dir) = rig("read-fails");
+        fake.set(Some(song("Song", PlaybackState::Playing)), None);
+        assert!(session(w.handle(MediaCommand::Show(true))).flatten().is_some());
+        fake.fail_reads(Some("the service stopped"));
+        assert_eq!(session(w.handle(MediaCommand::Changed)), Some(None), "the card hides");
+        assert_eq!(w.handle(MediaCommand::Changed), None);
+        let said = w.log.iter().filter(|l| l.contains("could not be read (the service stopped)")).count();
+        assert_eq!(said, 1, "{:?}", w.log);
+    }
+
+    /// The previous and seek buttons a player offers reach the screen.
+    #[test]
+    fn the_players_buttons_reach_the_screen() {
+        let s = MediaSnapshot { can_previous: true, can_seek: true, ..song("Song", PlaybackState::Playing) };
+        let shown = now_playing(&s, None).unwrap();
+        assert!(shown.can_previous && shown.can_seek);
+        let s = MediaSnapshot { can_play_pause: false, can_next: false, ..s };
+        let shown = now_playing(&s, None).unwrap();
+        assert!(!shown.can_play_pause && !shown.can_next);
+    }
+
     /// Review finding 5: a player that never stops sending events still gets
     /// read, and other commands wait at most the cap.
     #[test]

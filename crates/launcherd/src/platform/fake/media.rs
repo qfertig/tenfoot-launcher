@@ -18,6 +18,8 @@ struct Inner {
     unwatches: usize,
     reads: usize,
     thumbnail_reads: usize,
+    /// `current` fails with this sentence.
+    read_fails: Option<String>,
 }
 
 #[derive(Default)]
@@ -58,6 +60,11 @@ impl FakeMediaSessions {
         self.with(|i| i.changed.is_some())
     }
 
+    /// From now on `current` fails with `why` (`None`: it reads again).
+    pub fn fail_reads(&self, why: Option<&str>) {
+        self.with(|i| i.read_fails = why.map(str::to_owned));
+    }
+
     /// (watch, unwatch, current, thumbnail) calls so far.
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         self.with(|i| (i.watches, i.unwatches, i.reads, i.thumbnail_reads))
@@ -82,10 +89,13 @@ impl MediaSessions for FakeMediaSessions {
     }
 
     fn current(&self) -> Result<Option<MediaSnapshot>, String> {
-        Ok(self.with(|i| {
+        self.with(|i| {
             i.reads += 1;
-            i.session.clone()
-        }))
+            match &i.read_fails {
+                Some(why) => Err(why.clone()),
+                None => Ok(i.session.clone()),
+            }
+        })
     }
 
     fn thumbnail(&self) -> Option<Vec<u8>> {

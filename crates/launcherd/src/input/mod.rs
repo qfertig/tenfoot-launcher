@@ -874,8 +874,9 @@ mod tests {
             hold_for_home: false,
             ..Default::default()
         }));
-        off.handle(esc(true), Context::App, 0);
-        assert!(off.handle(esc(true), Context::App, 1_500).is_empty());
+        for t in (0..=1_500).step_by(500) {
+            assert!(off.handle(esc(true), Context::App, t).is_empty(), "a repeat at {t} ms, switched off");
+        }
         assert!(off.handle(esc(false), Context::App, 1_600).is_empty());
     }
 
@@ -913,9 +914,10 @@ mod tests {
     fn the_hold_skips_games_and_covers_the_remotes_back() {
         let mut r = InputRouter::new(InputMap::default());
         let esc = |down| RawEvent::Key { vk: vk::ESCAPE, down };
-        r.handle(esc(true), Context::Game, 0);
-        assert!(r.handle(esc(true), Context::Game, 1_200).is_empty());
-        assert!(r.handle(esc(false), Context::Game, 1_300).is_empty());
+        for t in (0..=1_500).step_by(500) {
+            assert!(r.handle(esc(true), Context::Game, t).is_empty(), "a repeat at {t} ms in a game");
+        }
+        assert!(r.handle(esc(false), Context::Game, 1_600).is_empty());
         // Browser Back (many remotes' Back button), with repeats.
         let back = |down| RawEvent::Key { vk: vk::BROWSER_BACK, down };
         assert!(r.handle(back(true), Context::App, 2_000).is_empty());
@@ -929,6 +931,62 @@ mod tests {
         assert_eq!(r.handle(release, Context::App, 5_200), act(Action::Home, false));
         r.handle(ac_back, Context::App, 6_000);
         assert!(r.handle(release, Context::App, 6_200).is_empty(), "a short press stays with the app");
+    }
+
+    /// Esc held with Shift down is a combination, repeats and all; a down
+    /// exactly the repeat gap after the last is a new press.
+    #[test]
+    fn a_hold_needs_esc_alone_and_repeats_closer_than_the_gap() {
+        let mut r = InputRouter::new(InputMap::default());
+        let esc = |down| RawEvent::Key { vk: vk::ESCAPE, down };
+        r.handle(key(vk::SHIFT), Context::App, 0);
+        for t in (100..=1_600).step_by(500) {
+            assert!(r.handle(esc(true), Context::App, t).is_empty(), "Shift+Esc repeat at {t} ms");
+        }
+        r.handle(esc(false), Context::App, 1_700);
+        r.handle(RawEvent::Key { vk: vk::SHIFT, down: false }, Context::App, 1_800);
+        r.handle(esc(true), Context::App, 10_000);
+        assert!(r.handle(esc(true), Context::App, 10_000 + REPEAT_GAP_MS).is_empty(), "the gap itself: a new press");
+        assert!(r.handle(esc(true), Context::App, 10_000 + REPEAT_GAP_MS + 999).is_empty());
+        assert_eq!(r.handle(esc(true), Context::App, 10_000 + REPEAT_GAP_MS + 1_000), act(Action::Home, false));
+    }
+
+    /// Each HID page remembers its own last usage: a press on one page
+    /// leaves another's alone, and a release on another page (even of a
+    /// usage numbered like AC Back) does not end a remote's Back hold.
+    #[test]
+    fn hid_pages_are_held_apart() {
+        let mut r = InputRouter::new(InputMap::default());
+        r.handle(RawEvent::Hid { page: 0x01, usage: 0x05 }, Context::App, 0);
+        r.handle(RawEvent::Hid { page: map::PAGE_CONSUMER, usage: 0x41 }, Context::App, 10);
+        let released = r.raw_presses(RawEvent::HidRelease { page: 0x01 });
+        assert_eq!(released.len(), 1, "page 1 is still held: {released:?}");
+        assert_eq!(released[0].button, "hid:1:5");
+        let mut r = InputRouter::new(InputMap::default());
+        r.handle(RawEvent::Hid { page: map::PAGE_CONSUMER, usage: AC_BACK }, Context::App, 0);
+        r.handle(RawEvent::Hid { page: 0x01, usage: AC_BACK }, Context::App, 300);
+        r.handle(RawEvent::HidRelease { page: 0x01 }, Context::App, 400);
+        assert_eq!(
+            r.handle(RawEvent::HidRelease { page: map::PAGE_CONSUMER }, Context::App, 1_200),
+            act(Action::Home, false)
+        );
+    }
+
+    /// A new input map (the input test saved) keeps what is held now: the
+    /// modifiers, the keyboard's last time, the HID usages and the pads'
+    /// buttons for the input test.
+    #[test]
+    fn a_new_map_keeps_what_is_held() {
+        let mut r = InputRouter::new(InputMap::default());
+        let pad = RawEvent::Pad { slot: 0, state: gamepad::PadState { buttons: gamepad::bits::A, lx: 0, ly: 0 } };
+        assert_eq!(r.raw_presses(pad).len(), 1);
+        r.handle(RawEvent::Hid { page: map::PAGE_CONSUMER, usage: 0x41 }, Context::App, 4_000);
+        r.handle(key(vk::SHIFT), Context::App, 5_000);
+        r.set_map(InputMap::default());
+        assert!(!r.needs_mod_sync(5_500), "the keyboard was busy half a second ago");
+        assert!(r.needs_mod_sync(6_000), "Shift is still down");
+        assert_eq!(r.raw_presses(RawEvent::HidRelease { page: map::PAGE_CONSUMER }).len(), 1);
+        assert!(r.raw_presses(pad).is_empty(), "A was already down");
     }
 
     /// Review of 11 December: Win+L or Ctrl+Alt+Del eats the modifier's

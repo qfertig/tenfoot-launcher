@@ -305,6 +305,17 @@ mod tests {
         assert!(run(&mut m, &hold(1_040, 1_500, pad(0)), Context::Home).is_empty());
     }
 
+    /// A slow poll (the PC was busy): one repeat, then the pace starts again
+    /// from that poll rather than bursting to catch up.
+    #[test]
+    fn a_slow_poll_repeats_once_and_counts_again_from_there() {
+        let mut m = GamepadMapper::default();
+        let down = pad(bits::DPAD_DOWN);
+        let steps = [(0, down), (5_000, down), (5_001, down), (5_119, down), (5_120, down)];
+        let times: Vec<Millis> = run(&mut m, &steps, Context::Home).iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, [0, 5_000, 5_120]);
+    }
+
     #[test]
     fn the_stick_moves_with_a_dead_zone() {
         let mut m = GamepadMapper::default();
