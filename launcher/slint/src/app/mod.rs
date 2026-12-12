@@ -89,6 +89,27 @@ struct Launched {
     away: bool,
 }
 
+/// Lets one job run at a time across threads: `start` hands out a guard while
+/// none is held, and dropping the guard (the job's end, or its panic) frees it.
+#[derive(Default)]
+struct OneAtATime(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+struct Running(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl OneAtATime {
+    fn start(&self) -> Option<Running> {
+        use std::sync::atomic::Ordering;
+        let free = self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        free.then(|| Running(self.0.clone()))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub struct App {
     ui: AppWindow,
     core: FocusCore,
@@ -118,6 +139,8 @@ pub struct App {
     options: Options,
     started: Instant,
     timers: Vec<Timer>,
+    /// A weather refresh is running (its thread holds the guard).
+    weather_busy: OneAtATime,
     notice_timer: Timer,
     /// The update version already told in a notice.
     update_told: Option<String>,
@@ -239,6 +262,7 @@ impl App {
             options,
             started: Instant::now(),
             timers: Vec::new(),
+            weather_busy: OneAtATime::default(),
             notice_timer: Timer::default(),
             update_told: None,
             daemon_gone: false,
@@ -515,13 +539,17 @@ impl App {
     }
 
     /// Asks Open-Meteo off the UI thread (only when due; weather.json otherwise).
+    /// One at a time: start-up asks from several places at once, and two
+    /// refreshes would both fetch and race on weather.json's temporary file.
     fn refresh_weather(&mut self) {
         let Some(paths) = self.paths.clone() else { return };
         if !self.visible {
             return;
         }
+        let Some(running) = self.weather_busy.start() else { return };
         let get = self.options.weather_get.unwrap_or(launcher_core::weather::http_get);
         std::thread::spawn(move || {
+            let _running = running;
             let town = paths.load_config().ok().map(|c| c.weather.is_some());
             let result = launcher_core::weather::refresh(&paths, launcher_core::weather::now_secs(), get);
             if let Err(e) = &result {
@@ -1286,5 +1314,28 @@ impl App {
             lite: display.lite,
         });
         self.pump();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OneAtATime;
+
+    /// One weather refresh at a time (review of 12 December, #9): a second
+    /// start while the first runs starts nothing, and the first's end, even
+    /// a panic, frees it again.
+    #[test]
+    fn a_second_refresh_waits_for_the_first() {
+        let busy = OneAtATime::default();
+        let first = busy.start().expect("the first starts");
+        assert!(busy.start().is_none(), "a second start while one runs starts nothing");
+        drop(first);
+        let again = busy.start().expect("free once the first ended");
+        let moved = std::thread::spawn(move || {
+            let _held = again;
+            panic!("a failed refresh");
+        });
+        assert!(moved.join().is_err());
+        assert!(busy.start().is_some(), "a panic frees it too");
     }
 }
