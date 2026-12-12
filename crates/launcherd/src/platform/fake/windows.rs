@@ -48,6 +48,8 @@ pub struct FakeDesktop {
     pub calls: Vec<Call>,
     /// Every successful spawn: app, program and arguments.
     pub spawned: Vec<Spawned>,
+    /// How often `running()` was asked (each look may cost a process snapshot).
+    pub running_looks: std::cell::Cell<u32>,
     next_pid: u32,
 }
 
@@ -261,6 +263,7 @@ impl AppProcesses for FakeDesktop {
     }
 
     fn running(&self) -> Vec<String> {
+        self.running_looks.set(self.running_looks.get() + 1);
         self.trees.iter().filter(|(_, p)| !p.is_empty()).map(|(a, _)| a.clone()).collect()
     }
 }

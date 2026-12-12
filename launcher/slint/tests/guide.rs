@@ -365,6 +365,65 @@ fn still_open_survives_a_rename() {
     assert_eq!((line.name.as_str(), line.what.as_str()), ("Films", "Still open"));
 }
 
+/// Second review, #3: a tile that was missing when the daemon said what runs
+/// (its app file did not read for a moment) gets "Still open" when it comes
+/// back; and a dropped link leaves no badge behind.
+#[test]
+fn still_open_follows_the_daemons_list_not_the_old_tiles() {
+    common::init();
+    let rig = random::Rig::named(OWNER_ROWS, Options::default());
+    let app = &rig.app;
+    on_guide(&rig, 1.0, false);
+    let id = first_app_id(app);
+    let paths = launcher_core::config::ConfigPaths::new(&rig.root);
+    let file = paths.app_file(&id);
+    let good = std::fs::read(&file).expect("the app file");
+    std::fs::write(&file, "{ broken").expect("written");
+    app.borrow_mut().receive(DaemonMessage::ConfigChanged { what: protocol::ConfigFile::Apps });
+    common::settle();
+    assert_ne!(first_app_id(app), id, "the tile is gone while its file does not read");
+    app.borrow_mut().receive(DaemonMessage::Running { app_ids: vec![id.clone()], background: vec![] });
+    std::fs::write(&file, good).expect("written back");
+    app.borrow_mut().receive(DaemonMessage::ConfigChanged { what: protocol::ConfigFile::Apps });
+    common::settle();
+    assert_eq!(first_app_id(app), id);
+    assert_eq!(first_line(app).what, "Still open", "the flag comes back with the tile");
+
+    app.borrow_mut().link_lost();
+    common::settle();
+    assert_ne!(first_line(app).what, "Still open", "no daemon, nothing known to run");
+}
+
+/// Second review, #5: Remove in Tiles waits for the tile to go. Another
+/// change to the app files (a picture fetched for another tile) answers with
+/// the same `configChanged`; that is not this removal's answer.
+#[test]
+fn a_removal_is_said_when_the_tile_has_gone() {
+    common::init();
+    let rig = random::Rig::named(OWNER_ROWS, Options::default());
+    let app = &rig.app;
+    let id = first_app_id(app);
+    app.borrow_mut().show_view("icons", "");
+    rig.settled();
+    for item in [format!("icons-tile-{id}"), "icons-remove".into(), "icons-remove-yes".into()] {
+        assert!(common::focus(app, &item), "{item} can take the focus");
+        act(app, Action::Ok);
+    }
+    assert_eq!(app.borrow().sent().last(), Some(&UiMessage::DeleteApp { app_id: id.clone() }));
+    let status = || app.borrow().ui().global::<tenfoot_ui::IconsState>().get_status().to_string();
+    // The stand-in daemon answers at once without removing anything.
+    rig.settled();
+    app.borrow_mut().receive(DaemonMessage::ConfigChanged { what: protocol::ConfigFile::Apps });
+    common::settle();
+    assert_eq!(status(), "", "the tile is still there: nothing said yet");
+
+    let paths = launcher_core::config::ConfigPaths::new(&rig.root);
+    launcherd::registry::remove_app_files(&paths, &id).expect("removed");
+    app.borrow_mut().receive(DaemonMessage::ConfigChanged { what: protocol::ConfigFile::Apps });
+    common::settle();
+    assert!(status().ends_with("is off the home screen."), "{}", status());
+}
+
 /// #3: a new forecast while a song plays (nothing else rebuilds the
 /// screens) updates Guide's "Weather in ..." and Living Room's credit.
 #[test]

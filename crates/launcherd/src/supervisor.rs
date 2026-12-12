@@ -855,27 +855,48 @@ impl<D: Desktop> Daemon<D> {
     }
 
     /// The apps that run now, without the UI, sorted so two looks compare.
+    /// Like `app_alive`: an app's own processes, plus the window a takeover
+    /// follows (an app that handed over to a process outside its tree, such
+    /// as Spotify from the Store), plus an outside-tree app while it starts.
     fn running_apps(&self) -> Vec<String> {
         // Not `self.status()`: that also asks for the session state, which may be slow.
-        let mut app_ids: Vec<String> = self.desk.running().into_iter().filter(|a| a != UI_KEY).collect();
-        app_ids.sort();
-        app_ids
+        let mut app_ids: BTreeSet<String> = self.desk.running().into_iter().filter(|a| a != UI_KEY).collect();
+        if let Some((app, id)) = self.takeover.target()
+            && self.window_alive(id)
+        {
+            app_ids.insert(app.to_string());
+        }
+        if matches!(self.session.state(), State::Launching { .. }) {
+            for app in apps_of(self.session.state()) {
+                if self.apps.get(&app).is_some_and(|e| AppKind::of(&e.launch) == AppKind::OutsideTree) {
+                    app_ids.insert(app);
+                }
+            }
+        }
+        app_ids.into_iter().collect()
     }
 
     /// Says which apps run, and remembers it so the tick says only changes.
     fn send_running(&mut self) {
         let app_ids = self.running_apps();
+        self.say_running(app_ids);
+    }
+
+    fn say_running(&mut self, app_ids: Vec<String>) {
         self.running_said = Some(app_ids.clone());
         self.send(DaemonMessage::Running { app_ids, background: Vec::new() });
     }
 
     /// Says the running apps again when they changed since the UI last heard
     /// (an app started, ended or was closed), so "Still open" stays true.
+    /// The list is worked out once per tick.
     fn say_running_changes(&mut self) {
-        if let Some(said) = &self.running_said
-            && *said != self.running_apps()
-        {
-            self.send_running();
+        if self.running_said.is_none() {
+            return;
+        }
+        let now_running = self.running_apps();
+        if self.running_said.as_ref() != Some(&now_running) {
+            self.say_running(now_running);
         }
     }
 

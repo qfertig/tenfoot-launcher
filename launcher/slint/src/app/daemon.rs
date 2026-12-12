@@ -89,15 +89,8 @@ impl App {
             }
             DaemonMessage::InputMap { remapped_keys } => self.keys.set_remapped(remapped_keys),
             DaemonMessage::Running { app_ids, .. } => {
-                let mut changed = false;
-                for row in &mut self.shared.rows {
-                    for tile in &mut row.tiles {
-                        let running = app_ids.contains(&tile.id);
-                        changed |= tile.running != running;
-                        tile.running = running;
-                    }
-                }
-                if changed {
+                self.shared.running = app_ids.iter().cloned().collect();
+                if self.mark_running() {
                     data::show_rows(&self.ui, &self.shared.home_rows());
                     rebuild = true;
                 } else {

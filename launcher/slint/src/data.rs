@@ -299,14 +299,18 @@ fn readable_text(ui: &AppWindow, face: Color) -> (Color, Color) {
     tile_label(face, tokens.get_tile_label_light(), tokens.get_tile_label_dark(), &tile_states(ui))
 }
 
-/// The states a home tile is drawn in, from the tokens.
+/// The states a home tile is drawn in, from the skin's tokens: the home
+/// tiles' own colours, whichever screen shows (second review of 12 December,
+/// #2: the Tiles colour picker and a tile built while a system screen is on
+/// top read the system palette through `color-surface`). The row's surface
+/// is translucent over the page, so the backdrop is the two together.
 fn tile_states(ui: &AppWindow) -> TileStates {
     let tokens = ui.global::<Tokens>();
     TileStates {
-        backdrop: tokens.get_color_surface(),
+        backdrop: over(tokens.get_skin_color_surface(), tokens.get_skin_color_background()),
         rest_opacity: tokens.get_unfocused_opacity(),
         lift: ui.global::<crate::LivingRoomTokens>().get_focus_lift(),
-        brighten: tokens.get_color_text().with_alpha(tokens.get_focus_lift_brighten()),
+        brighten: tokens.get_skin_color_text().with_alpha(tokens.get_focus_lift_brighten()),
     }
 }
 
@@ -382,9 +386,10 @@ pub const GLYPH_CONTRAST: f64 = 3.0;
 /// over the tile's face): the faint one when the glyph already stands out from
 /// the tile, else the light or dark one, whichever the glyph stands out on
 /// more (review of the README pictures, 12 December 2026: Spotify's green on
-/// its green tile, Netflix's red on red).
-pub fn icon_plate(face: Color, ink: Color, plates: [Color; 3]) -> Color {
-    let on = |plate: Color| crate::style::contrast(ink, over(plate, face));
+/// its green tile, Netflix's red on red). The glyph is judged by its darker
+/// and lighter inks, in every state the tile is drawn in (second review, #7).
+pub fn icon_plate(face: Color, inks: [Color; 2], plates: [Color; 3], s: &TileStates) -> Color {
+    let on = |plate: Color| inks.iter().map(|&ink| glyph_contrast(ink, plate, face, s)).fold(f64::MAX, f64::min);
     let [faint, light, dark] = plates;
     if on(faint) >= GLYPH_CONTRAST {
         faint
@@ -393,6 +398,17 @@ pub fn icon_plate(face: Color, ink: Color, plates: [Color; 3]) -> Color {
     } else {
         light
     }
+}
+
+/// The worst contrast of a glyph's `ink` on its `plate` over the tile's
+/// states: resting (all faded over the backdrop), plain, and focused (the
+/// lift and brighten under the plate).
+fn glyph_contrast(ink: Color, plate: Color, face: Color, s: &TileStates) -> f64 {
+    let fade = |c: Color| over(c.with_alpha(s.rest_opacity), s.backdrop);
+    let behind = over(plate, face);
+    let focused = over(plate, over(s.brighten, over(s.lift, face)));
+    let contrast = crate::style::contrast;
+    contrast(fade(ink), fade(behind)).min(contrast(ink, behind)).min(contrast(ink, focused))
 }
 
 /// A relative path inside the config folder: no `..`, no drive, no root.
@@ -419,7 +435,9 @@ fn tile_data(ui: &AppWindow, t: &Tile) -> TileData {
     let tokens = ui.global::<Tokens>();
     let (face, fg) = match t.colors {
         TileColors::Own { face } => readable_text(ui, face),
-        TileColors::Plain => (tokens.get_color_surface_strong(), tokens.get_color_text()),
+        // The skin's own colours, also when a system screen is on top while
+        // the rows reload (second review of 12 December, #2).
+        TileColors::Plain => (tokens.get_skin_color_surface_strong(), tokens.get_skin_color_text()),
         TileColors::Sample { face, fg } => (sample_color(ui, face), sample_color(ui, fg)),
     };
     let mut visible = None;
@@ -451,8 +469,9 @@ fn tile_data(ui: &AppWindow, t: &Tile) -> TileData {
             let lr = ui.global::<crate::LivingRoomTokens>();
             icon_plate(
                 face,
-                Color::from_rgb_u8(v.ink[0], v.ink[1], v.ink[2]),
+                v.inks.map(|[r, g, b]| Color::from_rgb_u8(r, g, b)),
                 [lr.get_icon_plate(), lr.get_icon_plate_light(), lr.get_icon_plate_dark()],
+                &tile_states(ui),
             )
         }),
         face,

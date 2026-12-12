@@ -212,9 +212,12 @@ pub struct VisibleBox {
     /// A glyph on nothing (every corner transparent): the tile puts it on a
     /// plate. A picture with its own background is kept whole (`side` 0).
     pub bare: bool,
-    /// The glyph's own colour (the mean of its visible pixels, weighted by
-    /// their alpha), so the tile can give it a plate it stands out on.
-    pub ink: [u8; 3],
+    /// The glyph's darker and lighter colours (its visible pixels at a tenth
+    /// and nine tenths of the way up in lightness, weighted by alpha), so the
+    /// tile can give it a plate both stand out on: a mean of a black and
+    /// white logo is a grey that neither half is (second review of
+    /// 12 December 2026, #7).
+    pub inks: [[u8; 3]; 2],
 }
 
 /// Alpha at or above which a pixel counts as visible.
@@ -233,8 +236,8 @@ pub fn visible_box(picture: &RgbaImage) -> Option<VisibleBox> {
     let seen = |x: u32, y: u32| picture.get_pixel(x, y).0[3] >= VISIBLE_ALPHA;
     let bare = !(seen(0, 0) || seen(w - 1, 0) || seen(0, h - 1) || seen(w - 1, h - 1));
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-    let mut sum = [0u64; 3];
-    let mut weight = 0u64;
+    // Per lightness step: the colours summed and the weight (alpha).
+    let mut bins = vec![([0u64; 3], 0u64); 256];
     for (x, y, p) in picture.enumerate_pixels() {
         let a = u64::from(p.0[3]);
         if p.0[3] >= VISIBLE_ALPHA {
@@ -242,19 +245,21 @@ pub fn visible_box(picture: &RgbaImage) -> Option<VisibleBox> {
             y0 = y0.min(y);
             x1 = x1.max(x);
             y1 = y1.max(y);
-            for (s, c) in sum.iter_mut().zip(p.0) {
+            let [r, g, b, _] = p.0.map(u32::from);
+            let bin = &mut bins[((r * 299 + g * 587 + b * 114) / 1000) as usize];
+            for (s, c) in bin.0.iter_mut().zip(p.0) {
                 *s += u64::from(c) * a;
             }
-            weight += a;
+            bin.1 += a;
         }
     }
     if x0 == u32::MAX {
         return None;
     }
-    let ink = sum.map(|s| u8::try_from(s / weight).unwrap_or(u8::MAX));
+    let inks = [1, 9].map(|tenths| ink_at(&bins, tenths));
     if !bare {
         // Its own background: drawn whole, whatever its shape.
-        return Some(VisibleBox { x: 0, y: 0, side: 0, bare: false, ink });
+        return Some(VisibleBox { x: 0, y: 0, side: 0, bare: false, inks });
     }
     // A square around the glyph's middle, at least a quarter of the picture,
     // moved to stay inside the picture.
@@ -264,7 +269,22 @@ pub fn visible_box(picture: &RgbaImage) -> Option<VisibleBox> {
         let mid = (lo + hi).div_ceil(2);
         mid.saturating_sub(side / 2).min(limit - side)
     };
-    Some(VisibleBox { x: fit(x0, x1, w), y: fit(y0, y1, h), side, bare: true, ink })
+    Some(VisibleBox { x: fit(x0, x1, w), y: fit(y0, y1, h), side, bare: true, inks })
+}
+
+/// The colour `tenths` of the way up the glyph's lightness (by weight): the
+/// mean colour of the lightness step that point falls in.
+fn ink_at(bins: &[([u64; 3], u64)], tenths: u64) -> [u8; 3] {
+    let total: u64 = bins.iter().map(|b| b.1).sum();
+    let at = total * tenths / 10;
+    let mut seen = 0;
+    for (sum, weight) in bins.iter().filter(|b| b.1 > 0) {
+        seen += weight;
+        if seen > at {
+            return sum.map(|s| u8::try_from(s / weight).unwrap_or(u8::MAX));
+        }
+    }
+    [0; 3]
 }
 
 /// True when the picture has no visible pixel.
@@ -403,8 +423,8 @@ pub(crate) mod tests {
         let small = visible_box(&glyph(512, 192, 192, 128)).unwrap();
         let full = visible_box(&glyph(512, 16, 16, 480)).unwrap();
         let red = [200, 30, 30];
-        assert_eq!(small, VisibleBox { x: 192, y: 192, side: 128, bare: true, ink: red });
-        assert_eq!(full, VisibleBox { x: 16, y: 16, side: 480, bare: true, ink: red });
+        assert_eq!(small, VisibleBox { x: 192, y: 192, side: 128, bare: true, inks: [red, red] });
+        assert_eq!(full, VisibleBox { x: 16, y: 16, side: 480, bare: true, inks: [red, red] });
     }
 
     #[test]
@@ -417,7 +437,7 @@ pub(crate) mod tests {
                 pic.put_pixel(px, py, Rgba([0, 0, 0, 255]));
             }
         }
-        assert_eq!(visible_box(&pic), Some(VisibleBox { x: 28, y: 0, side: 200, bare: true, ink: [0, 0, 0] }));
+        assert_eq!(visible_box(&pic), Some(VisibleBox { x: 28, y: 0, side: 200, bare: true, inks: [[0, 0, 0]; 2] }));
     }
 
     #[test]
@@ -430,19 +450,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_ink_is_the_glyphs_own_colour_weighted_by_alpha() {
-        // Half the glyph opaque green, half faint white: the ink is near green.
+    fn the_inks_are_the_glyphs_dark_and_light_colours_weighted_by_alpha() {
+        // Mostly opaque green, a little faint white: both inks are the green
+        // (the white weighs less than a tenth).
         let mut pic = RgbaImage::new(64, 64);
         for py in 16..48 {
-            for px in 16..32 {
+            for px in 16..40 {
                 pic.put_pixel(px, py, Rgba([30, 215, 96, 255]));
             }
-            for px in 32..48 {
+            for px in 40..48 {
                 pic.put_pixel(px, py, Rgba([255, 255, 255, 32]));
             }
         }
-        let ink = visible_box(&pic).unwrap().ink;
-        assert!(ink[1] > ink[0] + 100 && ink[1] > ink[2] + 60, "{ink:?}");
+        assert_eq!(visible_box(&pic).unwrap().inks, [[30, 215, 96]; 2]);
+    }
+
+    /// Second review of 12 December, #7: half black, half white is two inks,
+    /// not one grey.
+    #[test]
+    fn a_black_and_white_logo_has_both_inks() {
+        let mut pic = RgbaImage::new(64, 64);
+        for py in 16..48 {
+            for px in 16..32 {
+                pic.put_pixel(px, py, Rgba([0, 0, 0, 255]));
+            }
+            for px in 32..48 {
+                pic.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+            }
+        }
+        assert_eq!(visible_box(&pic).unwrap().inks, [[0, 0, 0], [255, 255, 255]]);
     }
 
     #[test]

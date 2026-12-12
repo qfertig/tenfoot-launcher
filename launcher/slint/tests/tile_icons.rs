@@ -86,6 +86,13 @@ fn a_glyph_like_its_tile_gets_a_plate_it_stands_out_on() {
         Color::from_argb_u8(0xe6, 255, 255, 255),
         Color::from_argb_u8(0xb3, 0, 0, 0),
     ];
+    // Plain states: nothing fades and nothing lifts.
+    let plain = data::TileStates {
+        backdrop: rgb(0, 0, 0),
+        rest_opacity: 1.0,
+        lift: Color::from_argb_u8(0, 0, 0, 0),
+        brighten: Color::from_argb_u8(0, 0, 0, 0),
+    };
     let spotify_green = rgb(30, 215, 96);
     let tile_green = rgb(29, 185, 84);
     let on = |plate: Color, face: Color, ink: Color| {
@@ -95,12 +102,22 @@ fn a_glyph_like_its_tile_gets_a_plate_it_stands_out_on() {
         tenfoot_ui::style::contrast(ink, behind)
     };
     // Green on green: a plate the glyph reaches 3:1 on.
-    let plate = data::icon_plate(tile_green, spotify_green, plates);
+    let plate = data::icon_plate(tile_green, [spotify_green; 2], plates, &plain);
     assert!(on(plate, tile_green, spotify_green) >= data::GLYPH_CONTRAST, "{plate:?}");
     // White on red already stands out: the faint plate stays.
-    assert_eq!(data::icon_plate(rgb(200, 20, 30), rgb(255, 255, 255), plates), plates[0]);
+    assert_eq!(data::icon_plate(rgb(200, 20, 30), [rgb(255, 255, 255); 2], plates, &plain), plates[0]);
     // Red on red: a plate too.
     let red = rgb(229, 9, 20);
-    let plate = data::icon_plate(rgb(178, 7, 16), red, plates);
+    let plate = data::icon_plate(rgb(178, 7, 16), [red; 2], plates, &plain);
     assert!(on(plate, rgb(178, 7, 16), red) >= data::GLYPH_CONTRAST, "{plate:?}");
+
+    // Second review of 12 December, #7: a black and white logo on a black
+    // tile. Its mean grey stands out on the faint plate; its black half does not.
+    let black_and_white = [rgb(0, 0, 0), rgb(255, 255, 255)];
+    assert_ne!(data::icon_plate(rgb(0, 0, 0), black_and_white, plates, &plain), plates[0]);
+
+    // ... and the resting tile counts: faded far over the row, white on red
+    // no longer stands out on the faint plate.
+    let faded = data::TileStates { rest_opacity: 0.3, ..plain };
+    assert_ne!(data::icon_plate(rgb(200, 20, 30), [rgb(255, 255, 255); 2], plates, &faded), plates[0]);
 }

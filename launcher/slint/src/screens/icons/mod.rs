@@ -219,12 +219,46 @@ struct Pending {
     order: Option<(String, bool)>,
     /// The Recently used switch as sent: put back if the daemon refuses.
     recent: Option<bool>,
+    /// What the reloaded tiles must show before this change counts as done:
+    /// other things change the app files too (a picture fetched for another
+    /// tile, `launcherctl apps`), so their `configChanged` is not this answer
+    /// (second review of 12 December, #5).
+    until: Option<Until>,
+}
+
+/// The tiles as a tile change leaves them.
+enum Until {
+    /// The app has no tile any more (Remove).
+    Gone(String),
+    /// The app's tile carries this name (Rename).
+    Named(String, String),
 }
 
 impl Pending {
     /// A change to rows.json, said once saved.
     fn rows(said: impl Into<String>) -> Pending {
-        Pending { said: said.into(), answer: ConfigFile::Rows, order: None, recent: None }
+        Pending { said: said.into(), answer: ConfigFile::Rows, order: None, recent: None, until: None }
+    }
+
+    /// A change to an app's file, said once the tiles show it.
+    fn apps(said: impl Into<String>, until: Until) -> Pending {
+        Pending { answer: ConfigFile::Apps, until: Some(until), ..Pending::rows(said) }
+    }
+
+    /// This change's answer has come: its file reloaded, and the tiles show it.
+    /// Offline the sample tiles never change (there are no files), so there
+    /// the file's `configChanged` alone answers.
+    fn answered_by(&self, what: &ConfigFile, shared: &crate::screens::Shared) -> bool {
+        if shared.offline {
+            return self.answer == *what;
+        }
+        let mut tiles = shared.rows.iter().flat_map(|r| r.tiles.iter()).filter(|t| t.action == TileAction::App);
+        self.answer == *what
+            && match &self.until {
+                None => true,
+                Some(Until::Gone(id)) => !tiles.any(|t| t.id == *id),
+                Some(Until::Named(id, name)) => tiles.any(|t| t.id == *id && t.name.trim() == name.trim()),
+            }
     }
 }
 
@@ -617,7 +651,7 @@ impl Screen for Icons {
                     // review of 12 December, #4).
                     self.go(ctx, View::Tiles);
                     let said = format!("{name} is off the home screen.");
-                    let pending = Pending { answer: ConfigFile::Apps, ..Pending::rows(said) };
+                    let pending = Pending::apps(said, Until::Gone(app_id.clone()));
                     self.send_pending(ctx, UiMessage::DeleteApp { app_id }, pending);
                 }
             }
@@ -726,7 +760,7 @@ impl Screen for Icons {
             RENAME_TILE => {
                 let Some(app_id) = self.tile_id.clone() else { return };
                 let said = format!("The tile is called {name} now.");
-                let pending = Pending { answer: ConfigFile::Apps, ..Pending::rows(said) };
+                let pending = Pending::apps(said, Until::Named(app_id.clone(), name.clone()));
                 self.send_pending(ctx, UiMessage::RenameApp { app_id, name }, pending);
             }
             RENAME_ROW => {
@@ -758,7 +792,9 @@ impl Screen for Icons {
         match message {
             DaemonMessage::Icons { reply } => self.reply(ctx, reply.clone()),
             // A change is said once it is saved (its file has reloaded).
-            DaemonMessage::ConfigChanged { what } if self.pending.front().is_some_and(|p| p.answer == *what) => {
+            DaemonMessage::ConfigChanged { what }
+                if self.pending.front().is_some_and(|p| p.answered_by(what, ctx.shared)) =>
+            {
                 let Some(done) = self.pending.pop_front() else { return };
                 if let Some((row, used)) = done.order
                     && Some(&row) == self.row_id.as_ref()

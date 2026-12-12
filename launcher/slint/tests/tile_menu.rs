@@ -534,4 +534,12 @@ fn the_colour_picker_shows_the_tile_as_drawn() {
     assert!(worst >= 4.5, "the darkened face reads: {worst}");
     let check = s.get_check().to_string();
     assert!(check.starts_with("Readable") && !s.get_check_problem(), "{check}");
+
+    // Second review of 12 December, #2: the same face on home, where the
+    // skin's colours are on (a system screen switches them while it shows).
+    app.borrow_mut().go_home(false);
+    common::settle();
+    assert!(!ui.global::<tenfoot_ui::Tokens>().get_system(), "home shows the skin");
+    let at_home = tenfoot_ui::data::tile_as_drawn(&ui, slint::Color::from_rgb_u8(0x76, 0x76, 0x76));
+    assert_eq!((face, label), (at_home.0, at_home.1), "the picker judged the tile as home draws it");
 }

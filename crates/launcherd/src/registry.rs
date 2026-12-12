@@ -45,7 +45,9 @@ pub fn save_app_files(paths: &ConfigPaths, app: &AppEntry) -> Result<(), String>
 }
 
 /// Removes an app's file and its place in `rows.json`. A `rows.json` that does not read stops it
-/// before the file is removed, so no tile is left pointing at nothing.
+/// before the file is removed, so no tile is left pointing at nothing. The rows are written first:
+/// when that write fails the app is still there, as the refusal says; when the file then fails to
+/// go, the app only loses its tile.
 pub fn remove_app_files(paths: &ConfigPaths, id: &str) -> Result<(), String> {
     let file = paths.app_file(id);
     if !file.exists() {
@@ -59,11 +61,10 @@ pub fn remove_app_files(paths: &ConfigPaths, id: &str) -> Result<(), String> {
         // Checked before the file goes: both change, or neither.
         check_rows(rows)?;
     }
-    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
     if let Some(rows) = rows {
         save_rows(paths, &rows)?;
     }
-    Ok(())
+    std::fs::remove_file(&file).map_err(|e| e.to_string())
 }
 
 /// The tile menu's Rename: the app file with a new name (trimmed).
@@ -168,6 +169,25 @@ mod tests {
         assert!(!paths.app_file("kodi").exists());
         let rows: RowsFile = read_json(&paths.rows_file()).unwrap().unwrap();
         assert!(rows.rows.iter().all(|r| r.apps.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Second review 12 December, #6: when `rows.json` cannot be written, the
+    /// app is not removed either, as the refusal says.
+    #[test]
+    fn an_app_stays_when_its_rows_cannot_be_written() {
+        let (dir, paths) = paths("remove-locked");
+        paths.save_app(&app("kodi")).unwrap();
+        save_rows(&paths, &RowsFile::single_row(vec!["kodi".into()])).unwrap();
+        let mut locked = std::fs::metadata(paths.rows_file()).unwrap().permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(paths.rows_file(), locked.clone()).unwrap();
+        let result = remove_app_files(&paths, "kodi");
+        #[allow(clippy::permissions_set_readonly_false)]
+        locked.set_readonly(false);
+        std::fs::set_permissions(paths.rows_file(), locked).unwrap();
+        assert!(result.is_err(), "the write was refused");
+        assert!(paths.app_file("kodi").exists(), "so the app is still there");
         let _ = std::fs::remove_dir_all(dir);
     }
 

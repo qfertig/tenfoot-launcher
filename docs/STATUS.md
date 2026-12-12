@@ -4,6 +4,39 @@
 
 Not merged into `main` until the gate passes (Wyse test, Slint licence answer, screen readers).
 
+- **Second review of the fixes (12 December 2026).**
+  - **Running apps:**
+    - The daemon works out the running apps once per tick.
+    - Browser apps share one process snapshot per look. An app whose browser was closed is not
+      looked for again, so an idle home takes no repeated snapshots.
+    - The list counts what `app_alive` counts: an app that handed over outside its tree (Spotify
+      from the Store) stays "Still open" while its window is open.
+    - The UI keeps the daemon's last list and applies it after every reload of the rows, also to a
+      tile that comes back. A dropped link clears it.
+  - **Tile menu:**
+    - Remove in Tiles waits until the tile has gone, and Rename until the tile shows the new name.
+      Another change to the app files (a picture fetched for another tile) is not their answer.
+    - Offline, where the sample tiles never change, the file's answer alone counts.
+  - **Removing an app:** writes `rows.json` before deleting the app file. A refused write leaves
+    the app where it was.
+  - **Colours:**
+    - The tile colour picker and plain tiles read the skin's colours, not the system palette that is
+      on while a settings screen shows. The picker's verdict is the tile as home draws it.
+  - **Icon plates:**
+    - A bare glyph's plate is judged by its darker and lighter inks (a tenth and nine tenths up its
+      lightness), not their mean, in every state the tile is drawn in.
+  - **Known, not fixed:** two website apps that share one browser profile (`ProfileMode::Shared`)
+    are both "Still open" while either runs.
+  - **Needs device test:** the snapshot savings on the Wyse.
+  - **Tests:**
+    - `run_loop` `a_tick_asks_once_which_apps_run` and
+      `an_app_that_hands_over_outside_its_tree_stays_running`;
+    - `processes` `closed_browser_apps_cost_no_snapshots_at_home`;
+    - `registry` `an_app_stays_when_its_rows_cannot_be_written`;
+    - `guide` `still_open_follows_the_daemons_list_not_the_old_tiles` and
+      `a_removal_is_said_when_the_tile_has_gone`;
+    - the picker test compares with home;
+    - `tile_icons` and `picture` cover two-ink logos and faded tiles.
 - **Review fixes, daemon side (12 December 2026).** The running apps are said whenever they change
   (an app starts, ends or is closed), not only after `ready`, so "Still open" stays true; a new UI
   always hears `nowPlaying`, `null` too, so an old song card never stays. Adding or removing an app
