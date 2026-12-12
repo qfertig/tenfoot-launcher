@@ -215,9 +215,16 @@ impl Drop for Session {
     }
 }
 
-fn ssid_text(ssid: &DOT11_SSID) -> String {
+/// The network name's own bytes: not always UTF-8 (older routers use other
+/// encodings), and the profile must name exactly these bytes.
+fn ssid_bytes(ssid: &DOT11_SSID) -> &[u8] {
     let len = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
-    String::from_utf8_lossy(&ssid.ucSSID[..len]).into_owned()
+    &ssid.ucSSID[..len]
+}
+
+/// The network name as text, for the screen.
+fn ssid_text(ssid: &DOT11_SSID) -> String {
+    String::from_utf8_lossy(ssid_bytes(ssid)).into_owned()
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -236,6 +243,8 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
 /// A network as the WLAN API lists it, with what joining it needs.
 struct Entry {
     network: WifiNetwork,
+    /// The name's own bytes (`network.ssid` may have lost some as text).
+    raw_ssid: Vec<u8>,
     profile: String,
     auth: i32,
     cipher: i32,
@@ -378,6 +387,7 @@ impl Session {
                         known: n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0,
                         connected: n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
                     },
+                    raw_ssid: ssid_bytes(&n.dot11Ssid).to_vec(),
                     profile: wide_text(&n.strProfileName),
                     auth: n.dot11DefaultAuthAlgorithm,
                     cipher: n.dot11DefaultCipherAlgorithm,
@@ -437,10 +447,12 @@ fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-/// The WLAN profile XML for a network, or why it cannot be joined.
-pub fn profile_xml(ssid: &str, auth: i32, cipher: i32, password: Option<&str>) -> Result<String, WifiError> {
+/// The WLAN profile XML for a network, or why it cannot be joined. `ssid`:
+/// the name's own bytes (the profile matches them exactly).
+pub fn profile_xml(ssid: &[u8], auth: i32, cipher: i32, password: Option<&str>) -> Result<String, WifiError> {
     let (authentication, encryption) = match (auth, cipher) {
         (DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE) => ("open", "none"),
+        (DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_TKIP) => ("WPA2PSK", "TKIP"),
         (DOT11_AUTH_ALGO_RSNA_PSK, _) => ("WPA2PSK", "AES"),
         (DOT11_AUTH_ALGO_WPA3_SAE, _) => ("WPA3SAE", "AES"),
         (DOT11_AUTH_ALGO_WPA_PSK, DOT11_CIPHER_ALGO_TKIP) => ("WPAPSK", "TKIP"),
@@ -450,8 +462,8 @@ pub fn profile_xml(ssid: &str, auth: i32, cipher: i32, password: Option<&str>) -
         }
         _ => return Err(WifiError::Unsupported("a company sign-in".into())),
     };
-    let hex: String = ssid.bytes().map(|b| format!("{b:02X}")).collect();
-    let name = xml_escape(ssid);
+    let hex: String = ssid.iter().map(|b| format!("{b:02X}")).collect();
+    let name = xml_escape(&String::from_utf8_lossy(ssid));
     let security = if authentication == "open" {
         String::new()
     } else {
@@ -658,7 +670,7 @@ impl NetworkControl for WinNetwork {
         let xml = if entry.network.known && password.is_none() {
             None
         } else {
-            Some(profile_xml(ssid, entry.auth, entry.cipher, password)?)
+            Some(profile_xml(&entry.raw_ssid, entry.auth, entry.cipher, password)?)
         };
         let profile_name = if entry.profile.is_empty() { ssid.to_string() } else { entry.profile.clone() };
         let text = wide(xml.as_deref().unwrap_or(&profile_name));
@@ -770,29 +782,42 @@ mod tests {
 
     #[test]
     fn profiles_for_each_kind_of_network() {
-        let wpa2 = profile_xml("Home & Co", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, Some("pa<ss>word"));
+        let wpa2 = profile_xml(b"Home & Co", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, Some("pa<ss>word"));
         let wpa2 = wpa2.unwrap();
         assert!(wpa2.contains("<name>Home &amp; Co</name>"));
         assert!(wpa2.contains("<hex>486F6D65202620436F</hex>"));
         assert!(wpa2.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
         assert!(wpa2.contains("<keyMaterial>pa&lt;ss&gt;word</keyMaterial>"));
-        let open = profile_xml("Cafe", DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE, None).unwrap();
+        let open = profile_xml(b"Cafe", DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE, None).unwrap();
         assert!(open.contains("<authentication>open</authentication>") && !open.contains("sharedKey"));
         assert_eq!(
-            profile_xml("X", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, None),
+            profile_xml(b"X", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, None),
             Err(WifiError::NeedsPassword)
         );
         assert_eq!(
-            profile_xml("X", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, Some("short")),
+            profile_xml(b"X", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, Some("short")),
             Err(WifiError::WrongPassword)
         );
         let hex = "ab".repeat(32);
         assert!(
-            profile_xml("X", DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_CCMP, Some(&hex))
+            profile_xml(b"X", DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_CCMP, Some(&hex))
                 .unwrap()
                 .contains("networkKey")
         );
-        assert!(matches!(profile_xml("X", 2, 1, Some("12345678")), Err(WifiError::Unsupported(_))));
+        assert!(matches!(profile_xml(b"X", 2, 1, Some("12345678")), Err(WifiError::Unsupported(_))));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_keeps_its_own_bytes() {
+        // "Caf\xe9" in Latin-1, from an older router.
+        let xml = profile_xml(b"Caf\xe9", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, Some("12345678")).unwrap();
+        assert!(xml.contains("<hex>436166E9</hex>"), "{xml}");
+    }
+
+    #[test]
+    fn wpa2_with_tkip_is_joined_as_tkip() {
+        let xml = profile_xml(b"Old", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_TKIP, Some("12345678")).unwrap();
+        assert!(xml.contains("<authentication>WPA2PSK</authentication><encryption>TKIP</encryption>"));
     }
 
     #[test]

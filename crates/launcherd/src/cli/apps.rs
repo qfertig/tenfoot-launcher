@@ -140,6 +140,9 @@ fn add(paths: &ConfigPaths, rest: &[&str]) -> Result<String, String> {
 
 fn set_fullscreen(paths: &ConfigPaths, id: &str, mode: &str) -> Result<String, String> {
     let mode = parse_mode(mode)?;
+    if !launcher_core::apps::is_valid_id(id) {
+        return Err(format!("\"{id}\" is not an app ID (see `launcherctl apps list`)"));
+    }
     let mut app: AppEntry = read_json(&paths.app_file(id))
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("there is no app called {id}"))?;
@@ -198,6 +201,15 @@ mod tests {
         assert!(run(&p, &["add", "--url", "ftp://x", "--name", "X"]).unwrap_err().contains("https://"));
         assert!(run(&p, &["add", "--url"]).is_err());
         assert!(run(&p, &["explode"]).unwrap_err().contains("usage"));
+    }
+
+    #[test]
+    fn an_id_that_is_a_path_is_refused() {
+        let p = temp("path-id");
+        write_json(&p.config_file(), &serde_json::json!({})).unwrap();
+        assert!(run(&p, &["remove", "../config"]).is_err());
+        assert!(run(&p, &["fullscreen", "../config", "off"]).unwrap_err().contains("not an app ID"));
+        assert!(p.config_file().exists());
     }
 
     #[test]

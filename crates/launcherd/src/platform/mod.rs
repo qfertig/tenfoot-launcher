@@ -85,8 +85,6 @@ pub struct SystemFacts {
     pub admin_account_exists: bool,
     /// The TV account itself is a standard account.
     pub tv_account_is_standard: bool,
-    /// Installed WebView2 Runtime version, if any.
-    pub webview2_version: Option<String>,
     /// Shell methods this Windows edition offers.
     pub shell_methods: Vec<ShellMethod>,
 }

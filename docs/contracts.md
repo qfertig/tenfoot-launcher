@@ -137,11 +137,14 @@ null = USB}, visualizer: {enabled}}`, **help** `{repo}`), `apps/`, `rows.json`, 
   hash match. Nothing downloaded is ever run.
 - *Added on slint-rebuild, owner's request (7 December 2026, the signed updater):* `config.json` **updates**
   `{automatic (default false)}` (`launcher_core::config::UpdateSettings`): the check at most once a day.
+  *12 December 2026:* a check that failed is tried again after 1 hour, then 2, 4, ... hours (at most a day).
   The updater's own files are not in the config folder but in `%LOCALAPPDATA%\tv-launcher\updates\`
   (`launcherd::update`): the downloaded installer (kept only when its size and SHA-256 are the signed
-  manifest's; deleted once the new version has started) and `state.json` `{lastCheck?, pending?: {from, to,
-  rollback}, skip?}` (`update::Record`): an installer run not yet confirmed, and the version Tenfoot went back
-  from (the automatic check leaves it alone). The installer keeps itself and the installer of the version it
+  manifest's; deleted once the new version has started) and `state.json` `{lastCheck?, failedChecks,
+  lastFailure?, pending?: {from, to, rollback}, probationStarts, skip?}` (`update::Record`): an installer run
+  not yet confirmed, and the version Tenfoot went back from (the automatic check leaves it alone). `lastCheck`:
+  the last check that reached the release. `probationStarts`: starts of the new version with no ready screen
+  yet; at the third the daemon goes back to the previous version before anything else. The installer keeps itself and the installer of the version it
   replaced in `<install folder>\versions\Tenfoot-Setup-<x.y.z>.exe`; "go back" runs the newest one older
   than the running version.
 - *Added 9 December 2026 (basic now playing, lead-approved):* `config.json` **showNowPlaying** (bool,

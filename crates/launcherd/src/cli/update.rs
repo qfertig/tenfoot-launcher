@@ -93,13 +93,24 @@ fn check() -> Result<(), String> {
             println!("{line}");
             last = line;
         }
-        match status.state {
-            UpdateState::Checking | UpdateState::Downloading { .. } if started.elapsed() < CHECK_WAIT => {
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            UpdateState::Failed { message } => return Err(message),
-            _ => return Ok(()),
+        match after(status.state, started.elapsed()) {
+            Some(result) => return result,
+            None => std::thread::sleep(Duration::from_millis(500)),
         }
+    }
+}
+
+/// What a check's state means after `waited`: `None` while it is still
+/// running, the command's result once it is over (or waited out).
+fn after(state: UpdateState, waited: Duration) -> Option<Result<(), String>> {
+    match state {
+        UpdateState::Checking | UpdateState::Downloading { .. } if waited < CHECK_WAIT => None,
+        UpdateState::Checking | UpdateState::Downloading { .. } => Some(Err(format!(
+            "still downloading after {} minutes; see `launcherctl update status` later",
+            CHECK_WAIT.as_secs() / 60
+        ))),
+        UpdateState::Failed { message } => Some(Err(message)),
+        _ => Some(Ok(())),
     }
 }
 
@@ -127,6 +138,16 @@ fn verify(folder: &Path, key_file: Option<&Path>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_that_is_still_going_after_the_wait_is_not_a_success() {
+        let downloading = || UpdateState::Downloading { version: "0.2.0".into(), percent: 40 };
+        assert_eq!(after(downloading(), Duration::from_secs(60)), None);
+        assert!(after(downloading(), CHECK_WAIT).is_some_and(|r| r.is_err()));
+        assert!(after(UpdateState::Checking, CHECK_WAIT).is_some_and(|r| r.is_err()));
+        assert_eq!(after(UpdateState::UpToDate, Duration::ZERO), Some(Ok(())));
+        assert_eq!(after(UpdateState::Failed { message: "no".into() }, Duration::ZERO), Some(Err("no".into())));
+    }
 
     #[test]
     fn bad_words_are_refused_with_the_help() {

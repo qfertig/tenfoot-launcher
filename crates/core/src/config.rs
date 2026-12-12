@@ -477,7 +477,14 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     text.push(b'\n');
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text)?;
+    {
+        // On disk before the rename: a power cut right after a save must not
+        // leave an empty or zero-filled file under the real name.
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&text)?;
+        file.sync_all()?;
+    }
     fs::rename(&tmp, path)
 }
 
@@ -710,6 +717,17 @@ mod tests {
             let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             proptest::prop_assert_eq!(back, c);
         }
+    }
+
+    #[test]
+    fn a_save_replaces_the_whole_file_and_leaves_no_temp_file() {
+        let paths = temp_root("write-json");
+        let file = paths.root.join("state.json");
+        write_json(&file, &serde_json::json!({ "a": "a long first value" })).unwrap();
+        write_json(&file, &serde_json::json!({ "a": 1 })).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\n  \"a\": 1\n}\n");
+        assert!(!file.with_extension("json.tmp").exists());
+        let _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]

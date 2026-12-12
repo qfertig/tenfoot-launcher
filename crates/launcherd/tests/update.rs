@@ -29,6 +29,7 @@ const CURRENT: Version = Version::new(0, 1, 0);
 const NEXT: Version = Version::new(0, 2, 0);
 const OLDER: Version = Version::new(0, 0, 9);
 const DAY: u64 = CHECK_EVERY_SECS;
+const HOUR: u64 = 60 * 60;
 
 struct Key {
     public: String,
@@ -459,13 +460,31 @@ fn the_automatic_check_runs_at_most_daily_and_only_when_on() {
     r.clock.fetch_add(20, Ordering::SeqCst);
     r.wait(1_000);
     assert_eq!(r.release.asked().len(), 4, "again the next day");
-    // A failed check is silent and waits for the next day too.
+    // A failed check is silent and is tried again after an hour, then two.
     r.release.set_offline(true);
     r.clock.fetch_add(DAY, Ordering::SeqCst);
     r.wait(1_000);
     assert_eq!(r.release.asked().len(), 5);
     r.wait(60_000);
     assert_eq!(r.release.asked().len(), 5);
+    r.clock.fetch_add(HOUR - 10, Ordering::SeqCst);
+    r.wait(1_000);
+    assert_eq!(r.release.asked().len(), 5, "not within the hour");
+    r.clock.fetch_add(20, Ordering::SeqCst);
+    r.wait(1_000);
+    assert_eq!(r.release.asked().len(), 6, "again after an hour");
+    r.clock.fetch_add(HOUR + 10, Ordering::SeqCst);
+    r.wait(1_000);
+    assert_eq!(r.release.asked().len(), 6, "the second retry waits two hours");
+    // Back online: the next retry reaches the release and the wait is a day again.
+    r.release.set_offline(false);
+    r.clock.fetch_add(HOUR, Ordering::SeqCst);
+    r.wait(1_000);
+    assert_eq!(r.release.asked().len(), 8);
+    assert_eq!(r.record().failed_checks, 0);
+    r.clock.fetch_add(HOUR * 2, Ordering::SeqCst);
+    r.wait(1_000);
+    assert_eq!(r.release.asked().len(), 8);
     assert!(notices(&r.drain()).is_empty());
 }
 
@@ -534,6 +553,37 @@ fn three_failed_starts_after_an_update_go_back_on_their_own() {
     let record = r.record();
     assert_eq!(record.pending, Some(Pending { from: "0.1.0".into(), to: "0.0.9".into(), rollback: true }));
     assert_eq!(record.skip.as_deref(), Some("0.1.0"), "the daily check will not bring it back");
+}
+
+#[test]
+fn a_new_version_whose_daemon_keeps_dying_goes_back_at_the_third_start() {
+    // Two starts already ended before the screen was ready (the daemon died or hung).
+    let record = Record {
+        pending: Some(Pending { from: "0.0.9".into(), to: "0.1.0".into(), rollback: false }),
+        probation_starts: 2,
+        ..Record::default()
+    };
+    let setup = Setup { record: Some(record), kept: vec![OLDER, CURRENT], ui_starts: false, threads: false };
+    let (r, _) = Rig::with("rollback-daemon", setup);
+    let runs = r.installer.runs();
+    assert_eq!(runs.len(), 1, "the third start goes back at once, before waiting for a screen");
+    assert!(runs[0].0.to_string_lossy().contains("Tenfoot-Setup-0.0.9.exe"));
+    assert!(r.d.exit_requested());
+    let record = r.record();
+    assert_eq!(record.pending, Some(Pending { from: "0.1.0".into(), to: "0.0.9".into(), rollback: true }));
+    assert_eq!(record.probation_starts, 0);
+}
+
+#[test]
+fn each_unconfirmed_start_is_counted_in_the_record() {
+    let record = Record {
+        pending: Some(Pending { from: "0.0.9".into(), to: "0.1.0".into(), rollback: false }),
+        ..Record::default()
+    };
+    let setup = Setup { record: Some(record), kept: vec![OLDER, CURRENT], ui_starts: false, threads: false };
+    let (r, _) = Rig::with("probation-count", setup);
+    assert_eq!(r.record().probation_starts, 1, "saved before the screen is started");
+    assert!(r.installer.runs().is_empty());
 }
 
 #[test]

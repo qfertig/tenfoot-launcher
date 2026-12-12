@@ -4,6 +4,30 @@
 
 Not merged into `main` until the gate passes (Wyse test, Slint licence answer, screen readers).
 
+- **Review of the updater, shell mode, Wi-Fi and the app files (12 December 2026).**
+  - **Updates:**
+    - The installer download has a time limit per read (a stall), not a total of 60 s, so a slow
+      but steady connection can finish it. The manifest and its signature keep a total budget.
+    - A new version whose daemon dies or hangs before its screen is ever ready goes back to the
+      previous version at its third start, before anything else (`probationStarts` in `state.json`).
+    - A failed check (offline, a broken download) is tried again after 1, 2, 4, ... hours instead of
+      a day. `launcherctl update check` fails when the download is still going after 15 minutes.
+  - **Shell mode:**
+    - The trial is saved to `session.json` before the shell value is written. A crash, a power cut
+      or a closed `launcherctl` console during the 30-second question now leads to the sign-in
+      question (and Explorer coming back when nobody answers), never to a shell that was never
+      confirmed. When `session.json` cannot be saved, shell mode is not turned on.
+    - The self-check no longer asks for WebView2: the Slint screen does not use it. The setup
+      wizard's own WebView2 line (`launcher/slint`) is left to the UI side.
+  - **App files:** an app ID from the UI pipe or `launcherctl` that is not a valid ID (`../config`)
+    is refused before any file is touched (remove, rename, `apps fullscreen`).
+  - **Saving:** every JSON file is written to disk (`sync_all`) before it replaces the old one.
+  - **Wi-Fi:** a network whose name is not UTF-8 is joined with its own bytes, and WPA2 with TKIP
+    is joined as TKIP. Needs device test (an older router).
+  - **Known, not changed:** a shared browser profile and an app with the same ID as its name use the
+    same profile folder (`netflix-<browser>`); renaming the folders would sign everyone out, so it
+    waits for the owner. Profile folders stay when their tile is removed.
+
 - **Second review of the fixes (12 December 2026).**
   - **Running apps:**
     - The daemon works out the running apps once per tick.

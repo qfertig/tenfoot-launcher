@@ -49,6 +49,19 @@ pub const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
 pub const MAX_INSTALLER_BYTES: u64 = 200 * 1024 * 1024;
 /// The automatic check runs at most this often.
 pub const CHECK_EVERY_SECS: u64 = 24 * 60 * 60;
+/// After a failed check the automatic one tries again after an hour, then
+/// doubles the wait (at most a day).
+pub const RETRY_FIRST_SECS: u64 = 60 * 60;
+/// Starts of a new version without a ready screen before going back.
+pub const PROBATION_STARTS: u32 = 3;
+
+/// How long the automatic check waits after `failed` failures in a row.
+pub fn retry_after(failed: u32) -> u64 {
+    match failed {
+        0 => 0,
+        n => RETRY_FIRST_SECS.saturating_mul(1u64 << (n - 1).min(16)).min(CHECK_EVERY_SECS),
+    }
+}
 /// The installer's prefix and suffix; the version goes between them.
 pub const INSTALLER_PREFIX: &str = "Tenfoot-Setup-";
 pub const INSTALLER_SUFFIX: &str = ".exe";
@@ -479,9 +492,16 @@ pub struct Pending {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Record {
-    /// Unix seconds of the last check (automatic or asked).
+    /// Unix seconds of the last check that reached the release (automatic or asked).
     pub last_check: Option<u64>,
+    /// Checks that failed in a row since then (the automatic retry backs off).
+    pub failed_checks: u32,
+    /// Unix seconds of the last failed check.
+    pub last_failure: Option<u64>,
     pub pending: Option<Pending>,
+    /// Starts of the new version that have not been confirmed by a ready
+    /// screen yet (a daemon that dies before its screen starts counts too).
+    pub probation_starts: u32,
     /// The version Tenfoot went back from: the automatic check leaves it alone.
     pub skip: Option<String>,
 }
@@ -518,6 +538,9 @@ pub enum StartKind {
     /// An update to this version was just installed: confirmed once the UI
     /// starts, rolled back after 3 failed starts.
     Probation { from: String },
+    /// The new version started this often without its screen ever being
+    /// ready (the daemon died or hung first): go back before anything else.
+    ProbationFailed { from: String },
     /// Tenfoot went back to this version.
     RolledBack { from: String },
     /// An installer ran but this is still the old version.
@@ -527,10 +550,23 @@ pub enum StartKind {
 /// Reads the pending install against the running version (and clears it,
 /// except during probation, which the run loop clears on confirmation).
 pub fn start_kind(record: &mut Record, current: Version) -> StartKind {
-    let Some(pending) = record.pending.clone() else { return StartKind::Normal };
+    let Some(pending) = record.pending.clone() else {
+        record.probation_starts = 0;
+        return StartKind::Normal;
+    };
+    if pending.rollback || pending.to.parse::<Version>().ok() != Some(current) {
+        record.probation_starts = 0;
+    }
     let landed = pending.to.parse::<Version>().ok() == Some(current);
     match (landed, pending.rollback) {
-        (true, false) => StartKind::Probation { from: pending.from },
+        (true, false) => {
+            record.probation_starts = record.probation_starts.saturating_add(1);
+            if record.probation_starts >= PROBATION_STARTS {
+                StartKind::ProbationFailed { from: pending.from }
+            } else {
+                StartKind::Probation { from: pending.from }
+            }
+        }
         (true, true) => {
             record.pending = None;
             StartKind::RolledBack { from: pending.from }

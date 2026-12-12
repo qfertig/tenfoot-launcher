@@ -3,7 +3,7 @@
 //! that does not read, or would not save, stops it before anything is written, instead of leaving
 //! an app with no tile or a tile with no app.
 
-use launcher_core::apps::{AppEntry, RowsFile};
+use launcher_core::apps::{AppEntry, RowsFile, is_valid_id};
 use launcher_core::config::{ConfigPaths, read_json, write_json};
 
 /// Puts `id` at the end of `row_id` (the first row when absent or unknown); with no rows at all it
@@ -49,6 +49,10 @@ pub fn save_app_files(paths: &ConfigPaths, app: &AppEntry) -> Result<(), String>
 /// when that write fails the app is still there, as the refusal says; when the file then fails to
 /// go, the app only loses its tile.
 pub fn remove_app_files(paths: &ConfigPaths, id: &str) -> Result<(), String> {
+    // An ID from outside (the UI pipe, `launcherctl`) is a file name: never a path.
+    if !is_valid_id(id) {
+        return Err(format!("there is no app called {id}"));
+    }
     let file = paths.app_file(id);
     if !file.exists() {
         return Err(format!("there is no app called {id}"));
@@ -69,6 +73,9 @@ pub fn remove_app_files(paths: &ConfigPaths, id: &str) -> Result<(), String> {
 
 /// The tile menu's Rename: the app file with a new name (trimmed).
 pub fn rename_app(paths: &ConfigPaths, id: &str, name: &str) -> Result<(), String> {
+    if !is_valid_id(id) {
+        return Err(format!("there is no app called {id}"));
+    }
     let (apps, _) = paths.load_apps().map_err(|e| e.to_string())?;
     let mut app = apps.into_iter().find(|a| a.id == id).ok_or_else(|| format!("there is no app called {id}"))?;
     app.name = name.trim().to_string();
@@ -136,6 +143,19 @@ mod tests {
             keep_open: false,
             start_hidden: false,
         }
+    }
+
+    #[test]
+    fn an_id_that_is_a_path_removes_and_renames_nothing() {
+        let (dir, paths) = paths("path-id");
+        std::fs::write(paths.config_file(), "{}").unwrap();
+        std::fs::create_dir_all(paths.apps_dir()).unwrap();
+        for id in ["../config", "..\\config", "", "Kodi"] {
+            assert!(remove_app_files(&paths, id).is_err(), "{id:?}");
+            assert!(rename_app(&paths, id, "x").is_err(), "{id:?}");
+        }
+        assert!(paths.config_file().exists(), "config.json is still there");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

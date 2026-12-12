@@ -26,7 +26,6 @@ impl Default for FakeSession {
             facts: SystemFacts {
                 admin_account_exists: true,
                 tv_account_is_standard: true,
-                webview2_version: Some("131.0.2903.70".into()),
                 shell_methods: vec![ShellMethod::WinlogonUser],
             },
             winlogon_shell: None,

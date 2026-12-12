@@ -111,6 +111,10 @@ fn shell(
 ) -> Result<(), String> {
     let record = paths.map(rules::load_record).unwrap_or_default();
     let mut manager = SessionManager::new(daemon.to_path_buf(), record);
+    if let Some(paths) = paths.cloned() {
+        manager =
+            manager.with_saver(Box::new(move |record| rules::save_record(&paths, record).map_err(|e| e.to_string())));
+    }
     let result = match one_word(args, "on, off, status, check")? {
         "status" => {
             print(&describe(&current_shell(ctl)));

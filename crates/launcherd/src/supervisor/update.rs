@@ -10,7 +10,11 @@
 //!   Tenfoot again.
 //! - The next start is on probation until the UI is ready; 3 failed UI starts
 //!   in a row (the session's count, when it starts the safe theme) go back to
-//!   the previous version on their own.
+//!   the previous version on their own. So do 3 starts of the daemon itself
+//!   that never got as far as a ready screen (counted in `state.json`).
+//! - A failed check is tried again by the automatic check after an hour, then
+//!   after 2, 4, ... hours (at most a day); a check that reaches the release
+//!   waits a day.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +25,7 @@ use crate::ipc::Incoming;
 use crate::state::Millis;
 use crate::update::{
     CHECK_EVERY_SECS, CheckInput, CheckOutcome, Manifest, Pending, Record, StartKind, UpdateError, UpdateEvent,
-    Version, installer_matches, previous_version, remove_downloads, start_kind,
+    Version, installer_matches, previous_version, remove_downloads, retry_after, start_kind,
 };
 
 /// An automatic install waits until no button was pressed for this long.
@@ -86,12 +90,22 @@ impl<D: Desktop> Daemon<D> {
         let current = self.services.update.current;
         let mut record = Record::load(&dir);
         let before = record.clone();
+        let mut go_back = false;
         match start_kind(&mut record, current) {
             StartKind::Normal => {}
             StartKind::Probation { from } => {
                 self.log(format!("update: now on version {current} (from {from}); waiting for the screen to start"));
                 self.update.probation = true;
                 self.update.updated_from = Some(from);
+            }
+            StartKind::ProbationFailed { from } => {
+                self.log(format!(
+                    "update: version {current} started {} times without its screen ever being ready; going back",
+                    record.probation_starts
+                ));
+                self.update.probation = true;
+                self.update.updated_from = Some(from);
+                go_back = true;
             }
             StartKind::RolledBack { from } => {
                 self.log(format!("update: went back to version {current} from {from}"));
@@ -107,6 +121,28 @@ impl<D: Desktop> Daemon<D> {
             self.save_update_record(&record);
         }
         self.update.record = record;
+        if go_back {
+            // Before the screen starts: this version may never get further.
+            self.go_back_after_failed_starts();
+        }
+    }
+
+    /// Runs the previous version's installer after failed starts on probation.
+    fn go_back_after_failed_starts(&mut self) {
+        self.update.rollback_due = false;
+        self.update.probation = false;
+        let services = self.services.update.clone();
+        match services.install_dir.as_deref().and_then(|d| previous_version(d, services.current)) {
+            Some((version, installer)) => self.run_installer(&installer, version, true),
+            None => {
+                self.log("update: no earlier version is kept on this TV; staying on this one");
+                let mut record = self.update.record.clone();
+                record.pending = None;
+                record.probation_starts = 0;
+                self.save_update_record(&record);
+                self.update.record = record;
+            }
+        }
     }
 
     fn save_update_record(&mut self, record: &Record) -> bool {
@@ -189,10 +225,6 @@ impl<D: Desktop> Daemon<D> {
         self.update.checking = true;
         self.update.state = UpdateState::Checking;
         self.send_update_status();
-        let mut record = self.update.record.clone();
-        record.last_check = Some((services.unix_now)());
-        self.save_update_record(&record);
-        self.update.record = record;
         let skip = if automatic { self.update.record.skip.as_deref().and_then(|s| s.parse().ok()) } else { None };
         self.log(if automatic { "update: the daily check" } else { "update: checking" });
         let work = move |send: &dyn Fn(UpdateEvent)| {
@@ -248,6 +280,20 @@ impl<D: Desktop> Daemon<D> {
             }
             UpdateEvent::Checked { result, automatic } => {
                 self.update.checking = false;
+                // A check that reached the release waits a day; a failed one is
+                // tried again sooner (`retry_after`).
+                let unix_now = (self.services.update.unix_now)();
+                let mut record = self.update.record.clone();
+                if result.is_ok() {
+                    record.last_check = Some(unix_now);
+                    record.failed_checks = 0;
+                    record.last_failure = None;
+                } else {
+                    record.failed_checks = record.failed_checks.saturating_add(1);
+                    record.last_failure = Some(unix_now);
+                }
+                self.save_update_record(&record);
+                self.update.record = record;
                 match result {
                     Ok(CheckOutcome::UpToDate { latest }) => {
                         self.log(format!("update: up to date (latest release {latest})"));
@@ -332,6 +378,7 @@ impl<D: Desktop> Daemon<D> {
         let current = services.current;
         let mut record = self.update.record.clone();
         record.pending = Some(Pending { from: current.to_string(), to: to.to_string(), rollback });
+        record.probation_starts = 0;
         if rollback {
             record.skip = Some(current.to_string());
         }
@@ -391,6 +438,7 @@ impl<D: Desktop> Daemon<D> {
         self.update.rollback_due = false;
         let mut record = self.update.record.clone();
         record.pending = None;
+        record.probation_starts = 0;
         self.save_update_record(&record);
         self.update.record = record;
         self.log(format!("update: version {} started fine", self.services.update.current));
@@ -414,19 +462,7 @@ impl<D: Desktop> Daemon<D> {
             return;
         }
         if self.update.rollback_due && self.no_app_open() {
-            self.update.rollback_due = false;
-            self.update.probation = false;
-            let services = self.services.update.clone();
-            match services.install_dir.as_deref().and_then(|d| previous_version(d, services.current)) {
-                Some((version, installer)) => self.run_installer(&installer, version, true),
-                None => {
-                    self.log("update: no earlier version is kept on this TV; staying on this one");
-                    let mut record = self.update.record.clone();
-                    record.pending = None;
-                    self.save_update_record(&record);
-                    self.update.record = record;
-                }
-            }
+            self.go_back_after_failed_starts();
             self.send_update_status();
             return;
         }
@@ -435,17 +471,16 @@ impl<D: Desktop> Daemon<D> {
             return;
         }
         let services = &self.services.update;
+        let unix_now = (services.unix_now)();
+        let record = &self.update.record;
         let due = self.config.updates.automatic
             && !self.update.checking
             && self.update.ready.is_none()
             && services.key.is_some()
             && services.downloads.is_some()
             && now >= FIRST_AUTOMATIC_CHECK_AFTER
-            && self
-                .update
-                .record
-                .last_check
-                .is_none_or(|t| (services.unix_now)().saturating_sub(t) >= CHECK_EVERY_SECS);
+            && record.last_check.is_none_or(|t| unix_now.saturating_sub(t) >= CHECK_EVERY_SECS)
+            && record.last_failure.is_none_or(|t| unix_now.saturating_sub(t) >= retry_after(record.failed_checks));
         if due {
             let _ = self.update_check(true);
             self.send_update_status();

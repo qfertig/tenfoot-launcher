@@ -336,6 +336,31 @@ fn the_record_tells_each_start_apart() {
     assert_eq!(start_kind(&mut Record::default(), V010), StartKind::Normal);
 }
 
+#[test]
+fn starts_that_never_reach_a_ready_screen_are_counted() {
+    let pending = Some(Pending { from: "0.1.0".into(), to: "0.2.0".into(), rollback: false });
+    let mut r = Record { pending, ..Record::default() };
+    assert_eq!(start_kind(&mut r, V020), StartKind::Probation { from: "0.1.0".into() });
+    assert_eq!(r.probation_starts, 1);
+    assert_eq!(start_kind(&mut r, V020), StartKind::Probation { from: "0.1.0".into() });
+    assert_eq!(start_kind(&mut r, V020), StartKind::ProbationFailed { from: "0.1.0".into() });
+    assert_eq!(r.probation_starts, PROBATION_STARTS);
+    // A start with nothing pending forgets the count.
+    let mut r = Record { probation_starts: 2, ..Record::default() };
+    assert_eq!(start_kind(&mut r, V010), StartKind::Normal);
+    assert_eq!(r.probation_starts, 0);
+}
+
+#[test]
+fn a_failed_check_is_retried_sooner_then_less_often() {
+    assert_eq!(retry_after(0), 0);
+    assert_eq!(retry_after(1), 60 * 60);
+    assert_eq!(retry_after(2), 2 * 60 * 60);
+    assert_eq!(retry_after(3), 4 * 60 * 60);
+    assert_eq!(retry_after(6), CHECK_EVERY_SECS, "never more than a day");
+    assert_eq!(retry_after(u32::MAX), CHECK_EVERY_SECS);
+}
+
 // ----- properties -----------------------------------------------------------------
 
 fn version() -> impl Strategy<Value = Version> {

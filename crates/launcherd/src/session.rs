@@ -147,17 +147,28 @@ struct Pending {
     last_seconds_sent: u32,
 }
 
+/// Writes the record to disk at once (`session.json`); used before the shell value changes.
+pub type SaveRecord = Box<dyn FnMut(&SessionRecord) -> Result<(), String>>;
+
 pub struct SessionManager {
     daemon: PathBuf,
     record: SessionRecord,
     record_dirty: bool,
     pending: Option<Pending>,
+    save_now: Option<SaveRecord>,
 }
 
 impl SessionManager {
     /// `daemon`: the full path of `launcherd.exe`, used for the task and the shell value.
     pub fn new(daemon: PathBuf, record: SessionRecord) -> SessionManager {
-        SessionManager { daemon, record, record_dirty: false, pending: None }
+        SessionManager { daemon, record, record_dirty: false, pending: None, save_now: None }
+    }
+
+    /// Saves the record before the shell value is written, so a crash or a
+    /// power cut during the question still leads to a sign-in trial.
+    pub fn with_saver(mut self, save: SaveRecord) -> SessionManager {
+        self.save_now = Some(save);
+        self
     }
 
     pub fn record(&self) -> &SessionRecord {
@@ -259,6 +270,18 @@ impl SessionManager {
             }
             .with_error("Shell mode can be turned on only when every check passes.");
         }
+        // Until someone confirms, the next sign-in as the shell asks again (and
+        // reverts when nobody answers). Saved first: the shell value comes after.
+        let had_trial = self.record.shell_trial;
+        self.record.shell_trial = true;
+        self.record_dirty = true;
+        if let Some(save) = &mut self.save_now
+            && let Err(e) = save(&self.record)
+        {
+            self.record.shell_trial = had_trial;
+            return Outcome::send(DaemonMessage::ShellMode { status })
+                .with_error(format!("Shell mode was not turned on: session.json was not saved ({e})."));
+        }
         let command = shell_command(&self.daemon);
         let mut errors = Vec::new();
         for method in preferred_methods(ctl) {
@@ -278,6 +301,7 @@ impl SessionManager {
                 Err(e) => errors.push(e),
             }
         }
+        self.clear_trial();
         Outcome::send(DaemonMessage::ShellMode { status: self.status(ctl, now) })
             .with_error(format!("Shell mode could not be turned on: {}", errors.join("; ")))
     }
@@ -352,15 +376,12 @@ impl<C: SessionControl> DaemonSession<C> {
         start_explorer: Box<dyn FnMut() -> Result<(), String>>,
     ) -> DaemonSession<C> {
         let record = paths.as_ref().map(load_record).unwrap_or_default();
-        DaemonSession {
-            ctl,
-            manager: SessionManager::new(daemon, record),
-            paths,
-            as_shell,
-            started: false,
-            now: 0,
-            start_explorer,
+        let mut manager = SessionManager::new(daemon, record);
+        if let Some(paths) = paths.clone() {
+            manager =
+                manager.with_saver(Box::new(move |record| save_record(&paths, record).map_err(|e| e.to_string())));
         }
+        DaemonSession { ctl, manager, paths, as_shell, started: false, now: 0, start_explorer }
     }
 
     /// Carries out the outcome's side effects; returns its messages and error.
@@ -501,16 +522,6 @@ pub fn self_check(ctl: &dyn SessionControl) -> Vec<CheckItem> {
             "Turn on \"Start with Windows\" first.",
         ),
         item(
-            "webview2",
-            facts.webview2_version.is_some(),
-            format!(
-                "The screen engine (WebView2) is installed, version {}.",
-                facts.webview2_version.as_deref().unwrap_or("")
-            ),
-            "The screen engine (WebView2) is missing.",
-            "Install the WebView2 Runtime from Microsoft, then check again.",
-        ),
-        item(
             "adminAccount",
             facts.admin_account_exists,
             "Another account with administrator rights exists, so there is always a way back.".into(),
@@ -587,12 +598,13 @@ mod tests {
     #[test]
     fn self_check_names_each_problem_in_plain_words() {
         let mut ctl = FakeSession::default();
-        ctl.facts.webview2_version = None;
         ctl.facts.admin_account_exists = false;
         ctl.facts.tv_account_is_standard = false;
         let items = self_check(&ctl);
         let failed: Vec<&str> = items.iter().filter(|i| !i.ok).map(|i| i.id.as_str()).collect();
-        assert_eq!(failed, ["autolaunch", "webview2", "adminAccount", "standardAccount"]);
+        assert_eq!(failed, ["autolaunch", "adminAccount", "standardAccount"]);
+        // The Tenfoot screen is drawn without WebView2, so its absence never blocks shell mode.
+        assert!(items.iter().all(|i| i.id != "webview2"));
         assert!(items.iter().filter(|i| !i.ok).all(|i| i.how_to_fix.is_some()));
         assert!(self_check(&ready_session()).iter().all(|i| i.ok && i.how_to_fix.is_none()));
     }
@@ -666,6 +678,50 @@ mod tests {
         let out = m.startup(&mut ctl, 0, 2_000, true);
         assert_eq!(shell_status(&out), Some(ShellModeStatus::On { method: ShellMethod::WinlogonUser }));
         assert!(!m.pending());
+    }
+
+    #[test]
+    fn a_crash_during_the_question_still_leads_to_a_sign_in_trial() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let saved: Rc<RefCell<Vec<SessionRecord>>> = Rc::default();
+        let log = saved.clone();
+        let mut ctl = ready_session();
+        let mut m = manager().with_saver(Box::new(move |r| {
+            log.borrow_mut().push(r.clone());
+            Ok(())
+        }));
+        m.handle(ShellModeRequest::Enable.into(), &mut ctl, 0);
+        assert!(m.pending());
+        assert_eq!(saved.borrow().last().map(|r| r.shell_trial), Some(true), "saved before anyone answers");
+
+        // The daemon dies here: nobody confirms, nothing reverts. The next sign-in asks.
+        let record = saved.borrow().last().unwrap().clone();
+        let mut m = SessionManager::new(PathBuf::from(DAEMON), record);
+        let out = m.startup(&mut ctl, 0, 1_000, true);
+        assert!(matches!(shell_status(&out), Some(ShellModeStatus::PendingConfirm { .. })));
+        assert!(m.tick(&mut ctl, CONFIRM_WINDOW).start_explorer);
+        assert_eq!(ctl.winlogon_shell, None);
+    }
+
+    #[test]
+    fn the_shell_is_not_set_when_the_trial_cannot_be_saved() {
+        let mut ctl = ready_session();
+        let mut m = manager().with_saver(Box::new(|_| Err("disk full".into())));
+        let out = m.handle(ShellModeRequest::Enable.into(), &mut ctl, 0);
+        assert!(out.error.is_some_and(|e| e.contains("disk full")));
+        assert_eq!(ctl.winlogon_shell, None);
+        assert!(!m.pending());
+        assert!(!m.record().shell_trial);
+    }
+
+    #[test]
+    fn a_reverted_or_refused_enable_clears_the_trial() {
+        let mut ctl = ready_session();
+        let mut m = manager();
+        m.handle(ShellModeRequest::Enable.into(), &mut ctl, 0);
+        m.tick(&mut ctl, CONFIRM_WINDOW + 1);
+        assert!(!m.record().shell_trial);
     }
 
     #[test]

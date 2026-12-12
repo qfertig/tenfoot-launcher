@@ -51,12 +51,6 @@ const WINLOGON_MACHINE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Wi
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "TV Launcher";
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-/// The WebView2 Runtime's client ID under EdgeUpdate.
-const WEBVIEW2_CLIENTS: [(HKEY, &str); 3] = [
-    (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
-    (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
-    (HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
-];
 const SHELL_LAUNCHER_SCRIPT: &str = include_str!("../../../../../scripts/session/shell-launcher.ps1");
 
 pub struct WindowsSession {
@@ -168,10 +162,6 @@ impl SessionControl for WindowsSession {
 
     fn facts(&self) -> SystemFacts {
         let accounts = accounts();
-        let webview2_version = WEBVIEW2_CLIENTS
-            .iter()
-            .filter_map(|&(root, key)| reg_get(root, key, "pv").ok().flatten())
-            .find(|v| !v.is_empty() && v != "0.0.0.0");
         let mut shell_methods = vec![ShellMethod::WinlogonUser];
         if shell_launcher_available() {
             shell_methods.push(ShellMethod::ShellLauncher);
@@ -179,7 +169,6 @@ impl SessionControl for WindowsSession {
         SystemFacts {
             admin_account_exists: accounts.other_admin,
             tv_account_is_standard: !accounts.me_admin,
-            webview2_version,
             shell_methods,
         }
     }
